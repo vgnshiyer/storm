@@ -979,6 +979,11 @@ body.posting .shot-remove {
   overflow-y: auto;
   padding: 44px 24px 0;
   cursor: text;
+  /* The status line and Undo and Redo sit over the pane's top edge, so the storm fades out
+     before it reaches them rather than running under them as it scrolls; a tweet brought
+     into view stops below them. */
+  mask-image: linear-gradient(to bottom, transparent 32px, #000 44px);
+  scroll-padding-top: 44px;
 }
 
 #editor {
