@@ -61,22 +61,27 @@ const PROVIDERS = [
     },
     /** One prompt in, one reply out: no tools, none of the user's own Claude Code setup, nothing
         kept. It prints its work as a line of JSON per event: the reply's words as they come
-        (handed to `onText`, whole so far each time), and a last line with the result. */
+        (handed to `onText`, whole so far each time), and a last line with the result. With no
+        tools there is only the one message, so its end is the reply: the tool is stopped
+        there rather than waited for, as it goes on for a few seconds with work of its own. */
     async ask(file, { system, prompt, model, effort }, { onText, ...options }) {
       const args = ['-p', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--safe-mode', '--no-session-persistence', '--system-prompt', system];
       if (model) args.push('--model', model);
       if (effort) args.push('--effort', effort);
       let said = '';
+      let ended = false;
       const onLine = (line) => {
-        if (!onText || !line.startsWith('{')) return;
+        if (!line.startsWith('{')) return;
         try {
-          const delta = JSON.parse(line).event?.delta;
-          if (delta?.type === 'text_delta' && delta.text) onText((said += delta.text));
+          const event = JSON.parse(line).event;
+          if (event?.delta?.type === 'text_delta' && event.delta.text) onText?.((said += event.delta.text));
+          if (event?.type === 'message_stop' && said.trim()) ended = true;
         } catch {
           // not an event: nothing to show
         }
       };
-      const done = await run(file, args, { ...options, input: prompt, cwd: workDir(), onLine });
+      const done = await run(file, args, { ...options, input: prompt, cwd: workDir(), onLine, until: () => ended });
+      if (ended) return said.trim();
       const result = lastJson(done.out, (line) => line.type === 'result') || lastJson(done.out);
       if (typeof result?.result === 'string' && result.result.trim() && !result.is_error) return result.result.trim();
       throw new Error(reason(result?.result || done.err || done.out, done, this.tool));
@@ -263,14 +268,23 @@ function isProgram(file) {
 
 /** Runs a program to its end. Resolves with what it printed and how it ended; `timedOut` is
     set if it was stopped for taking too long. Rejects only if it could not be started, or
-    was called off through `signal`. `onLine` is handed each line it prints, as it prints it. */
-function run(file, args, { input = '', cwd, timeout = 15e3, signal, onLine } = {}) {
+    was called off through `signal`. `onLine` is handed each line it prints, as it prints it;
+    once `until` says yes, after a line, it resolves then and stops the program. */
+function run(file, args, { input = '', cwd, timeout = 15e3, signal, onLine, until } = {}) {
   return new Promise((resolve, reject) => {
     const env = { ...process.env, PATH: [path.dirname(file), ...BIN_DIRS, process.env.PATH].filter(Boolean).join(path.delimiter) };
     const child = spawn(file, args, { cwd, env, signal });
     let out = '';
     let err = '';
     let timedOut = false;
+    let settled = false;
+    const end = (value, error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(value);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
@@ -282,17 +296,16 @@ function run(file, args, { input = '', cwd, timeout = 15e3, signal, onLine } = {
       const lines = (rest + d).split('\n');
       rest = lines.pop();
       for (const line of lines) onLine(line.trim());
+      // Told that what was wanted has come, it ends there, and the program is stopped.
+      if (until?.()) {
+        end({ code: 0, out, err, timedOut });
+        stopTree(child);
+      }
     });
     child.stderr.on('data', (d) => (err += d));
     child.stdin.on('error', () => {}); // it may be gone before it has read a word
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, out, err, timedOut });
-    });
+    child.on('error', (e) => end(null, e));
+    child.on('close', (code) => end({ code, out, err, timedOut }));
     child.stdin.end(input);
   });
 }

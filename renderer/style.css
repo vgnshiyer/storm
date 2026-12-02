@@ -1052,7 +1052,7 @@ body.wall .tweet > .gutter {
 }
 
 .tweet:not(:only-child) > .num:hover,
-.tweet.dragging > .num,
+.tweet.ghost > .num,
 .tweet.drop > .num {
   background: color-mix(in srgb, var(--text) 16%, transparent);
   color: var(--text);
@@ -1065,27 +1065,36 @@ body.sorting * {
   cursor: grabbing !important;
 }
 
-/* The others slide aside to show where the dragged one will land; it follows the pointer and,
-   on release, settles into its place. */
+/* A copy of the dragged one goes with the pointer. The thing itself stays in the list,
+   faded, and slides to wherever letting go would put it, the others moving aside to make
+   room; on release the copy settles onto it. */
 .sorting > * {
   transition: transform 0.18s ease;
 }
 
 .sorting > .dragging {
-  position: relative;
-  z-index: 2;
-  transition: none;
+  opacity: 0.32;
 }
 
-.sorting > .dragging.settling {
-  transition: transform 0.16s ease;
+.ghost {
+  position: fixed;
+  z-index: 200;
+  margin: 0;
+  pointer-events: none;
 }
 
-/* A tweet in hand is backed by the page's own colour, so its words never print over the
-   tweets it passes; nothing is drawn round it. Its lit number, the cursor and the others
-   moving aside say it is in hand. The rail between tweets steps back until it is put down. */
-.tweet.dragging {
-  background: var(--bg);
+.ghost.settling {
+  transition: left 0.16s ease, top 0.16s ease;
+}
+
+/* A tweet's copy has nothing behind it, so the faded tweet shows beneath it, and it keeps
+   its number. The rail between tweets steps back until it is put down. */
+.tweet.ghost {
+  counter-reset: tweet var(--at);
+}
+
+.tweet.ghost::after {
+  content: none;
 }
 
 .tweet::after {

@@ -349,10 +349,11 @@ const SORT_SLOP = 4; // px the pointer must travel before a press becomes a drag
 const SORT_EDGE = 56; // px from the scroller's top or bottom where a drag starts to scroll it
 
 /** Lets `item` be dragged to a new place among its siblings, along a row ('x') or a column
-    ('y'). The others slide aside to show where it will land; on release it settles there and
-    `onDrop(from, to)` is told. A press that never travels is left alone, so clicks still work.
-    With a `scroller`, holding the drag near its edge (top or bottom for a column, left or
-    right for a row) scrolls it. */
+    ('y'). A copy of it goes with the pointer; the item itself stays in the list, faded, and
+    slides to wherever letting go would put it, the others moving aside to make room. On
+    release the copy settles onto it and `onDrop(from, to)` is told. A press that never
+    travels is left alone, so clicks still work. With a `scroller`, holding the drag near its
+    edge (top or bottom for a column, left or right for a row) scrolls it. */
 function startSort(e, item, { axis, scroller, onDrop }) {
   const list = [...item.parentElement.children];
   const from = list.indexOf(item);
@@ -366,14 +367,18 @@ function startSort(e, item, { axis, scroller, onDrop }) {
   const least = lead(rects[0]) - lead(rects[from]);
   const most = lead(rects.at(-1)) + size(rects.at(-1)) - lead(rects[from]) - size(rects[from]);
   const start = across ? e.clientX : e.clientY;
+  const grab = { x: e.clientX - rects[from].left, y: e.clientY - rects[from].top }; // where on it the pointer took hold
   const scrollAt = () => (across ? scroller.scrollLeft : scroller.scrollTop);
   const scrolled = scroller ? scrollAt() : 0;
+  const drift = () => (scroller ? scrollAt() - scrolled : 0);
+  let at = { x: e.clientX, y: e.clientY };
   let pointer = start;
   let to = from;
   let dragging = false;
+  let ghost = null;
   let frame = 0;
 
-  /** How far the dragged item sits from its slot once it has landed at `to`. */
+  /** How far the item sits from its slot once it has landed at `to`. */
   const landing = () => {
     let d = 0;
     for (let j = from + 1; j <= to; j++) d += size(rects[j]) + gap;
@@ -382,8 +387,10 @@ function startSort(e, item, { axis, scroller, onDrop }) {
   };
 
   const place = () => {
-    const d = Math.max(least, Math.min(most, pointer - start + (scroller ? scrollAt() - scrolled : 0)));
-    item.style.transform = move(d);
+    ghost.style.left = at.x - grab.x + 'px';
+    ghost.style.top = at.y - grab.y + 'px';
+    // Where the copy would be in the list, kept within its ends, says where it lands.
+    const d = Math.max(least, Math.min(most, pointer - start + drift()));
     const head = lead(rects[from]) + d;
     const tail = head + size(rects[from]);
     to = from;
@@ -391,7 +398,7 @@ function startSort(e, item, { axis, scroller, onDrop }) {
     for (let j = from - 1; j >= 0; j--) if (head < lead(rects[j]) + size(rects[j]) / 2) to = j;
     const room = size(rects[from]) + gap;
     list.forEach((el, j) => {
-      if (j !== from) el.style.transform = move(j > from && j <= to ? -room : j < from && j >= to ? room : 0);
+      el.style.transform = move(j === from ? landing() : j > from && j <= to ? -room : j < from && j >= to ? room : 0);
     });
   };
 
@@ -412,11 +419,19 @@ function startSort(e, item, { axis, scroller, onDrop }) {
   };
 
   const onMove = (ev) => {
+    at = { x: ev.clientX, y: ev.clientY };
     pointer = across ? ev.clientX : ev.clientY;
     if (!dragging) {
       if (Math.abs(pointer - start) < SORT_SLOP) return;
       dragging = true;
       hideTip();
+      ghost = item.cloneNode(true);
+      ghost.classList.add('ghost');
+      ghost.inert = true;
+      ghost.style.width = rects[from].width + 'px';
+      ghost.style.height = rects[from].height + 'px';
+      ghost.style.setProperty('--at', from); // (a tweet's copy keeps its number)
+      document.body.append(ghost);
       document.body.classList.add('sorting');
       item.parentElement.classList.add('sorting');
       item.classList.add('dragging');
@@ -439,11 +454,15 @@ function startSort(e, item, { axis, scroller, onDrop }) {
     };
     window.addEventListener('click', swallow, { capture: true, once: true });
     setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 80);
-    item.classList.add('settling');
-    item.style.transform = move(landing());
+    // The copy settles onto the faded item, in its new place.
+    const shift = landing() - drift();
+    ghost.classList.add('settling');
+    ghost.style.left = rects[from].left + (across ? shift : 0) + 'px';
+    ghost.style.top = rects[from].top + (across ? 0 : shift) + 'px';
     setTimeout(() => {
+      ghost.remove();
       for (const el of list) el.style.transform = '';
-      item.classList.remove('dragging', 'settling');
+      item.classList.remove('dragging');
       item.parentElement.classList.remove('sorting');
       document.body.classList.remove('sorting');
       if (to !== from) onDrop(from, to);
