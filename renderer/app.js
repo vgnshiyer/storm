@@ -4,6 +4,7 @@ import { Wallpaper } from './wallpaper.js';
 const LIMITS = [280, 25000];
 let LIMIT = LIMITS.find((n) => String(n) === localStorage.getItem('limit')) ?? LIMITS[0];
 const URL_LENGTH = 23;
+const FOLD_BACK = 40; // how far back from 280 a word's start is looked for
 const SEP = '\n\n---\n\n';
 const LINE_HEIGHT = 24;
 
@@ -127,14 +128,18 @@ function graphemeWeight(g) {
   return w;
 }
 
-/** Returns the weighted length and the string index where the tweet first goes over (or -1). */
+/** Returns the weighted length, the string index where the tweet first goes over (or -1), and
+    where X folds it behind "Show more" (or -1). Only a tweet longer than the usual 280 is
+    folded, after the last whole word that fits in them. */
 function measure(raw) {
   const text = raw.trimEnd();
   let count = 0;
   let overAt = -1;
+  let foldAt = -1;
   const add = (weight, index) => {
     count += weight;
     if (overAt < 0 && count > LIMIT) overAt = index;
+    if (foldAt < 0 && count > LIMITS[0]) foldAt = index;
   };
   const plain = (from, to) => {
     for (const s of segmenter.segment(text.slice(from, to))) add(graphemeWeight(s.segment), from + s.index);
@@ -146,7 +151,13 @@ function measure(raw) {
     pos = m.index + m[0].length;
   }
   plain(pos, text.length);
-  return { count, overAt };
+  if (LIMIT === LIMITS[0]) foldAt = -1; // past 280 it is over, not folded
+  if (foldAt >= 0) {
+    // Writing without spaces has no word to go back to, and is cut where it stands.
+    const word = text.slice(0, foldAt + 1).search(/\s+\S*$/);
+    if (word > 0 && foldAt - word <= FOLD_BACK) foldAt = word;
+  }
+  return { count, overAt, foldAt };
 }
 
 // ---------- helpers ----------
@@ -180,11 +191,13 @@ function numberOf(s, i) {
 /** A tweet as it leaves the app: its number, if tweets are numbered, and its words. */
 const outgoing = (s, i) => numberOf(s, i) + s.tweets[i].trim();
 
-/** How long tweet `i` is as it leaves the app, and where in its own words it first goes over. */
+/** How long tweet `i` is as it leaves the app, and where in its own words it first goes over,
+    and is folded. */
 function measureOutgoing(s, i) {
   const number = numberOf(s, i);
-  const { count, overAt } = measure(number + s.tweets[i].trimEnd());
-  return { count, overAt: overAt < 0 ? overAt : Math.max(0, overAt - number.length) };
+  const { count, overAt, foldAt } = measure(number + s.tweets[i].trimEnd());
+  const own = (at) => (at < 0 ? at : Math.max(0, at - number.length));
+  return { count, overAt: own(overAt), foldAt: own(foldAt) };
 }
 const plural = (n) => `${n} tweet${n === 1 ? '' : 's'}`;
 
@@ -1040,19 +1053,24 @@ function renderTweets() {
   else markPosting();
 }
 
-/** Draws a tweet's words: the part past the limit in the warning colour, and anything Find
-    has matched on a tint, the match it is standing on a stronger one. */
-function paintBackdrop(backdrop, text, overAt, i) {
+/** Draws a tweet's words: the part past the limit in the warning colour, the part X folds away
+    a little quieter, with a mark beside the line it is cut on, and anything Find has matched
+    on a tint, the match it is standing on a stronger one. */
+function paintBackdrop(backdrop, text, overAt, foldAt, i) {
   const mine = find.hits.filter((h) => h.tweet === i);
   const cuts = new Set([0, text.length]);
   if (overAt < text.length) cuts.add(overAt);
+  if (foldAt < text.length) cuts.add(foldAt);
   for (const h of mine) cuts.add(h.start).add(h.end);
   const points = [...cuts].sort((a, b) => a - b);
   const nodes = [];
   for (let k = 0; k < points.length - 1; k++) {
     const from = points[k];
     const to = points[k + 1];
-    let node = from >= overAt ? el('mark', '', text.slice(from, to)) : text.slice(from, to);
+    if (from === foldAt) nodes.push(el('span', 'fold', 'folds here'));
+    let node = text.slice(from, to);
+    if (from >= overAt) node = el('mark', '', node);
+    else if (from >= foldAt) node = el('span', 'folded', node);
     const hit = mine.find((h) => from >= h.start && to <= h.end);
     if (hit) {
       const span = el('span', hit === find.hits[find.at] ? 'hit current' : 'hit');
@@ -1374,10 +1392,10 @@ function buildTweet(i) {
 
 function refreshTweet(row, i) {
   const text = cur.tweets[i];
-  const { count, overAt } = measureOutgoing(cur, i); // its number counts too
+  const { count, overAt, foldAt } = measureOutgoing(cur, i); // its number counts too
   const over = count > LIMIT;
 
-  paintBackdrop(row.querySelector('.backdrop'), text, over ? overAt : Infinity, i);
+  paintBackdrop(row.querySelector('.backdrop'), text, over ? overAt : Infinity, foldAt < 0 ? Infinity : foldAt, i);
 
   row.classList.toggle('over', over);
   row.querySelector('.count').textContent = String(count);
@@ -2389,6 +2407,85 @@ $('ai-instructions').addEventListener('input', () => localStorage.setItem('custo
 
 window.api.appInfo().then(({ version }) => ($('about-version').textContent = 'version ' + version));
 for (const button of document.querySelectorAll('[data-open]')) button.addEventListener('click', () => window.api.openPlace(button.dataset.open));
+
+// What's new: the notes that come with the app (CHANGELOG.md), newest first. Each version
+// there begins "## 0.1.1 - 2026-12-02", and under it are plain paragraphs and "- " lists.
+
+function newsWords(text) {
+  return text.trim().split(/\n\s*\n/).filter(Boolean).map((block) => {
+    const lines = block.split('\n');
+    if (!lines.every((line) => line.startsWith('- '))) return el('p', '', lines.join(' '));
+    const list = el('ul');
+    list.append(...lines.map((line) => el('li', '', line.slice(2))));
+    return list;
+  });
+}
+
+async function showNews() {
+  const notes = await window.api.notes();
+  const versions = notes.split(/^## /m).slice(1).map((part) => {
+    const [head] = part.split('\n', 1);
+    const [version, date] = head.trim().split(' - ');
+    const name = el('h3', '', version);
+    // Noon, so the day is the same one whatever the time zone.
+    if (date) name.append(el('span', 'news-day', new Date(date + 'T12:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })));
+    const section = el('section');
+    section.append(name, ...newsWords(part.slice(head.length)));
+    return section;
+  });
+  $('news-list').replaceChildren(...versions);
+  $('news').showModal();
+  $('news-list').scrollTop = 0;
+  $('news-list').focus();
+}
+
+$('open-news').addEventListener('click', showNews);
+$('news-close').append(icon(CLOSE_ICON, 14));
+$('news-close').addEventListener('click', () => $('news').close());
+// The dialog's own box is all its contents, so a press that lands on it is one outside them.
+$('news').addEventListener('mousedown', (e) => {
+  const box = $('news').getBoundingClientRect();
+  if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) $('news').close();
+});
+
+// ---------- updates and feedback ----------
+// Two rows over Settings in the sidebar. The update row is there only when a newer version is
+// out: pressed, it gets it here in the app and says how much has come, and then it restarts
+// into it. main.js asks GitHub once a day at most, however often it is asked here.
+
+const UPDATE_ICON = 'M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5';
+const RESTART_ICON = 'M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5';
+const UPDATE_EVERY = 6 * 60 * 60 * 1000;
+let updateTo = '';
+let updateStage = { state: 'idle' };
+
+function drawUpdate() {
+  const { state, part = 0 } = updateStage;
+  const words = { idle: `Update to ${updateTo}`, fetching: `Downloading ${Math.floor(part * 100)}%`, preparing: 'Preparing update', ready: 'Restart to update' }[state];
+  const row = $('update');
+  row.hidden = !updateTo && state === 'idle';
+  row.classList.toggle('busy', state === 'fetching' || state === 'preparing');
+  row.replaceChildren(icon(state === 'ready' ? RESTART_ICON : UPDATE_ICON, 16, 24), el('span', '', words));
+}
+
+async function lookForUpdate() {
+  updateTo = await window.api.newer();
+  drawUpdate();
+}
+
+$('update').addEventListener('click', () => {
+  if (updateStage.state === 'ready') window.api.restartToUpdate();
+  else if (updateStage.state === 'idle') window.api.getUpdate();
+});
+function setUpdateStage(stage) {
+  updateStage = stage;
+  drawUpdate();
+}
+window.api.onUpdateStage(setUpdateStage);
+window.api.updateStage().then(setUpdateStage); // a window opened again finds it as far as it had come
+lookForUpdate();
+setInterval(lookForUpdate, UPDATE_EVERY);
+$('feedback').addEventListener('click', () => window.api.feedback());
 
 // ---------- settings: Intelligence ----------
 // The Intelligence page (its section is still called `ai` in the code) lists the ways Storm can reach a model, and the model it asks. Connect opens a

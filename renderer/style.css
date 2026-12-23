@@ -587,6 +587,23 @@ body.collapsed #sidebar {
   color: var(--frame-text);
 }
 
+.side-link[hidden] {
+  display: none;
+}
+
+/* A newer version is news, so its row is as bright as the open storm's name; while it is on
+   its way there is nothing to press. */
+#update {
+  color: var(--frame-text);
+}
+
+#update.busy {
+  background: transparent;
+  color: var(--f-soft);
+  font-variant-numeric: tabular-nums; /* the percentage counts up in place */
+  cursor: default;
+}
+
 /* ---------- pane: a rounded sheet set into the frame ---------- */
 
 main {
@@ -1009,6 +1026,7 @@ body.wall #editor {
 /* ...and no buttons either, so their column is only as wide as it was when the sheet was sized. */
 body.wall .tweet {
   grid-template-columns: minmax(0, 1fr) 26px 64px;
+  column-gap: 14px;
 }
 
 body.wall .tweet > .gutter {
@@ -1024,9 +1042,10 @@ body.wall .tweet > .gutter {
   counter-increment: tweet;
   position: relative;
   display: grid;
-  /* the tweet (its text, then its two buttons), and outside it a column for the count */
-  grid-template-columns: minmax(0, 1fr) 54px 64px;
-  column-gap: 14px;
+  /* the tweet (its text, then its two buttons close beside it), and outside it a column for
+     the count, which stands further off (see .gutter) */
+  grid-template-columns: minmax(0, 1fr) 54px 72px;
+  column-gap: 6px;
   margin: 0 -16px;
   padding: 12px 16px 22px 58px;
 }
@@ -1177,6 +1196,22 @@ body.sorting * {
   color: var(--danger);
 }
 
+/* A tweet longer than 280 (X Premium): what readers see only after pressing "Show more". */
+.backdrop .folded {
+  color: var(--soft);
+}
+
+/* It is given no top, so it stays level with the line the cut falls on, and stands in the
+   count's column: past the two buttons (54px), the gaps either side of them and the count's inset. */
+.backdrop .fold {
+  position: absolute;
+  left: calc(100% + 6px + 54px + 6px + 14px);
+  color: var(--muted);
+  font: 12px/24px var(--font-mono);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
 textarea.text {
   display: block;
   width: 100%;
@@ -1217,7 +1252,7 @@ textarea.text::placeholder {
   flex-direction: column;
   align-items: flex-start;
   gap: 0;
-  margin-left: 6px;
+  margin-left: 14px;
   color: var(--muted);
   font: 12px/24px var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -2285,8 +2320,82 @@ body.posting .tweet > .note {
   -webkit-app-region: no-drag;
 }
 
-#ai-dialog::backdrop {
+#ai-dialog::backdrop,
+#news::backdrop {
   background: color-mix(in srgb, #000 46%, transparent);
+}
+
+/* What's new: the versions scroll under the title, out to the dialog's own edges. */
+#news {
+  width: min(520px, calc(100vw - 48px));
+  padding: 0;
+  border: 1px solid var(--outline);
+  border-radius: calc(16px * var(--round));
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-app-region: no-drag;
+}
+
+.news-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 14px 4px 22px;
+}
+
+.news-head h2 {
+  margin: 0;
+  font-size: calc(15px * var(--fs));
+  font-weight: var(--w-head);
+}
+
+#news-list {
+  max-height: min(60vh, 520px);
+  padding: 12px 22px 22px;
+  overflow-y: auto;
+  outline: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 12px);
+}
+
+#news-list section + section {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--outline);
+}
+
+#news-list h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 6px;
+  font-size: calc(13px * var(--fs));
+  font-weight: var(--w-head);
+}
+
+.news-day {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+#news-list p,
+#news-list ul {
+  margin: 0;
+  line-height: 1.5;
+}
+
+#news-list ul {
+  margin-top: 6px;
+  padding-left: 1.2em;
+  color: var(--soft);
+}
+
+#news-list li + li {
+  margin-top: 4px;
+}
+
+#news-list li::marker {
+  color: var(--muted);
 }
 
 #ai-dialog h2 {
@@ -2695,6 +2804,7 @@ main,
 #settings-nav,
 #scroll,
 #settings-page,
+#news-list,
 #picker {
   scrollbar-width: thin;
 }

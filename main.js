@@ -1,6 +1,8 @@
-const { app, BrowserWindow, Menu, ipcMain, clipboard, ClipboardItem, shell, dialog, nativeImage, safeStorage } = require('electron');
+const { app, autoUpdater, BrowserWindow, Menu, ipcMain, clipboard, ClipboardItem, shell, dialog, nativeImage, net, safeStorage } = require('electron');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
+const http = require('node:http');
 const ai = require('./ai');
 
 // One Markdown file per storm, in Documents/Storms unless another folder has been chosen in
@@ -231,12 +233,13 @@ ipcMain.handle('folder:show', () => {
   fs.mkdirSync(DIR, { recursive: true });
   return headless ? console.log('SHOW ' + DIR) : shell.openPath(DIR);
 });
+/** Opens a page in the browser. A test run only notes which. */
+const openPage = (url) => (headless ? console.log('OPEN ' + url) : shell.openExternal(url));
 // About: the version, and the two places the app points to.
 const PLACES = { site: 'https://vgnshiyer.me/storm/', source: 'https://github.com/vgnshiyer/storm' };
 ipcMain.handle('app:info', () => ({ version: app.getVersion() }));
 ipcMain.handle('app:open', (_e, place) => {
-  const url = PLACES[place];
-  if (url) return headless ? console.log('OPEN ' + url) : shell.openExternal(url);
+  if (Object.hasOwn(PLACES, place)) return openPage(PLACES[place]);
 });
 // A test run leaves the Mac's clipboard and browser alone: it only notes what it would have done.
 ipcMain.handle('clipboard:write', (_e, text) => (headless ? console.log('COPY ' + JSON.stringify(String(text))) : clipboard.writeText(String(text))));
@@ -504,6 +507,217 @@ ipcMain.on('storms:saveSync', (e, id, text, mtime) => {
     e.returnValue = false;
   }
 });
+
+// ---------- updates ----------
+// Whether a newer version is out. GitHub is asked which release is the latest, once a day at
+// most, and its answer is kept in settings.json as `release`; the question says nothing about
+// you or your storms. It is the releases page that is asked, which sends whoever wants the
+// latest on to that release's own page: GitHub's API answers an address only sixty times an
+// hour, and an office shares one. A test run asks nobody. STORM_LATEST tells it the answer,
+// and STORM_RELEASES where its stand-in for the releases is.
+
+const RELEASES = PLACES.source + '/releases';
+const testing = Boolean(process.env.STORM_HEADLESS || process.env.STORM_DIR);
+const FROM = testing ? process.env.STORM_RELEASES || '' : RELEASES;
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Whether one version comes before another: '0.2.3' before '0.2.10'. */
+function older(a, b) {
+  const [x, y] = [a, b].map((v) => v.split('.').map((n) => parseInt(n, 10) || 0));
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  }
+  return false;
+}
+
+/** Where GitHub sends whoever asks for the latest release: that release's page. */
+function latestPage() {
+  return new Promise((resolve, reject) => {
+    const request = net.request({ url: RELEASES + '/latest', method: 'HEAD', redirect: 'manual' });
+    const late = setTimeout(() => {
+      reject(new Error('no answer'));
+      request.abort();
+    }, 20e3);
+    request.on('redirect', (_status, _method, url) => {
+      clearTimeout(late);
+      resolve(url);
+      request.abort();
+    });
+    request.on('response', () => {
+      clearTimeout(late);
+      reject(new Error('no release'));
+    });
+    request.on('error', (error) => {
+      clearTimeout(late);
+      reject(error);
+    });
+    request.end();
+  });
+}
+
+/** The latest release's version ('0.1.2'), or '' if it is not known. */
+async function latest() {
+  if (testing) return process.env.STORM_LATEST || '';
+  const { release } = readSettings();
+  if (release && Math.abs(Date.now() - release.asked) < DAY) return release.version;
+  try {
+    const version = (await latestPage()).match(/\/releases\/tag\/v?(\d+(?:\.\d+){1,3})$/)?.[1];
+    if (!version) throw new Error('not a version');
+    writeSettings({ ...readSettings(), release: { version, asked: Date.now() } });
+    return version;
+  } catch {
+    return release?.version ?? ''; // what was last heard holds, and it is asked again next time
+  }
+}
+
+/** The latest version if it is newer than this one, or ''. */
+async function newer() {
+  const version = await latest();
+  return version && older(app.getVersion(), version) ? version : '';
+}
+
+// Getting it, here in the app. A release carries the app zipped beside its disk image. The zip
+// is fetched, and handed to the updater Electron has for the Mac (Squirrel), which checks that
+// it is signed as this app is and puts it in this one's place when the app quits. Where any of
+// that cannot be done (no zip, no connection, an app that cannot be replaced where it is), the
+// release's page opens in the browser instead.
+
+/** How far it has come: 'idle', 'fetching' (`part`, 0 to 1), 'preparing' or 'ready'. */
+let stage = { state: 'idle' };
+function setStage(next) {
+  stage = next;
+  if (win) win.webContents.send('update:stage', stage);
+}
+
+/** Fetches an address into a file. `onPart` hears how much has come, 0 to 1. */
+function download(url, file, onPart) {
+  return new Promise((resolve, reject) => {
+    const request = net.request({ url });
+    let quiet = null;
+    const fail = (error) => {
+      clearTimeout(quiet);
+      reject(error);
+    };
+    // A connection that says nothing for a minute is given up.
+    const wait = () => {
+      clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        fail(new Error('no answer'));
+        request.abort();
+      }, 60e3);
+    };
+    request.on('response', (response) => {
+      if (response.statusCode !== 200) {
+        fail(new Error('answered ' + response.statusCode));
+        request.abort();
+        return;
+      }
+      const whole = Number([response.headers['content-length']].flat()[0]) || 0;
+      const out = fs.createWriteStream(file);
+      let got = 0;
+      out.on('error', (error) => {
+        fail(error);
+        request.abort();
+      });
+      response.on('data', (chunk) => {
+        wait();
+        got += chunk.length;
+        out.write(chunk);
+        if (whole) onPart(Math.min(1, got / whole));
+      });
+      response.on('end', () => {
+        clearTimeout(quiet);
+        out.end(() => (whole && got !== whole ? reject(new Error('cut short')) : resolve()));
+      });
+      response.on('error', fail);
+      response.on('aborted', () => fail(new Error('cut short')));
+    });
+    request.on('error', fail);
+    wait();
+    request.end();
+  });
+}
+
+/** Hands a fetched zip to the updater, and resolves once it is ready to take this app's place.
+    The updater only fetches from an address, so the zip is served to it from this Mac, at an
+    address made for the one occasion. */
+function handOver(zip) {
+  return new Promise((resolve, reject) => {
+    const at = '/' + crypto.randomBytes(16).toString('hex');
+    const server = http.createServer((request, response) => {
+      if (request.url === at + '/latest') {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}${at}/Storm.zip` }));
+      } else if (request.url === at + '/Storm.zip') {
+        response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': fs.statSync(zip).size });
+        fs.createReadStream(zip).pipe(response);
+      } else {
+        response.writeHead(404);
+        response.end();
+      }
+    });
+    const end = (then, value) => {
+      for (const [name, heard] of Object.entries(events)) autoUpdater.removeListener(name, heard);
+      server.close();
+      then(value);
+    };
+    const events = {
+      'update-downloaded': () => end(resolve),
+      'update-not-available': () => end(reject, new Error('not taken')),
+      error: (error) => end(reject, error),
+    };
+    for (const [name, heard] of Object.entries(events)) autoUpdater.on(name, heard);
+    server.on('error', (error) => end(reject, error));
+    server.listen(0, '127.0.0.1', () => {
+      try {
+        autoUpdater.setFeedURL({ url: `http://127.0.0.1:${server.address().port}${at}/latest` });
+        autoUpdater.checkForUpdates();
+      } catch (error) {
+        end(reject, error); // an app that is not signed has no updater
+      }
+    });
+  });
+}
+
+async function getUpdate() {
+  if (stage.state !== 'idle') return;
+  setStage({ state: 'fetching', part: 0 });
+  const dir = path.join(app.getPath('temp'), testing ? 'storm-update-test' : 'storm-update');
+  try {
+    const version = await newer();
+    if (!version || !FROM || !app.isPackaged) throw new Error('cannot be updated in place');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const zip = path.join(dir, 'Storm.zip');
+    let told = 0;
+    await download(`${FROM}/download/v${version}/Storm-${version}.zip`, zip, (part) => {
+      const hundredths = Math.floor(part * 100);
+      if (hundredths === told) return;
+      told = hundredths;
+      setStage({ state: 'fetching', part });
+    });
+    setStage({ state: 'preparing' });
+    await handOver(zip);
+    setStage({ state: 'ready' });
+  } catch (error) {
+    console.error('Update: ' + error.message);
+    setStage({ state: 'idle' });
+    openPage(RELEASES + '/latest');
+  } finally {
+    fs.rm(dir, { recursive: true, force: true }, () => {});
+  }
+}
+
+ipcMain.handle('update:newer', () => newer());
+ipcMain.handle('update:stage', () => stage);
+ipcMain.handle('update:get', () => getUpdate());
+ipcMain.handle('update:restart', () => {
+  if (stage.state === 'ready') autoUpdater.quitAndInstall();
+});
+// What changed in each version comes with the app (CHANGELOG.md), so nobody is asked.
+ipcMain.handle('update:notes', () => fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'));
+// Feedback is a new issue on GitHub, with the app's version already in it.
+ipcMain.handle('feedback:open', () => openPage(PLACES.source + '/issues/new?body=' + encodeURIComponent(`\n\nStorm ${app.getVersion()}`)));
 
 // ---------- window and menu ----------
 

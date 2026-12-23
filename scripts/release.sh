@@ -1,7 +1,12 @@
 #!/bin/sh
-# Build a signed, notarized dist/Storm-<version>.dmg for a GitHub release.
+# Build what a GitHub release carries, signed and notarized:
+#   dist/Storm-<version>.dmg        the disk image people download
+#   dist/Storm-<version>.zip        the app zipped, which an installed Storm fetches to update
+#                                   itself (main.js): upload it beside the image, by that name
+#   dist/Storm-<version>-notes.md   what the release says, from its entry in CHANGELOG.md
 #
-#   scripts/release.sh                 the version is package.json's
+#   scripts/release.sh                 the version is package.json's; it needs an entry in
+#                                      CHANGELOG.md, which the app shows under What's new
 #
 # Needs a "Developer ID Application" certificate in the keychain, and a notarytool keychain
 # profile, made once with:
@@ -10,7 +15,8 @@
 #
 #   STORM_NOTARY_PROFILE   another profile name (default storm-notary)
 #   STORM_SIGN_IDENTITY    which certificate, if the keychain holds several
-#   STORM_ARCH             arm64 (default), x64 or universal
+#   STORM_ARCH             arm64 (default), x64 or universal. A release is universal: only
+#                          that one's files have the names above, the others end in the arch
 #   STORM_SKIP_NOTARIZE=1  stop after signing, to try the build here; other Macs will not
 #                          open it without a warning
 #   STORM_RESUME=1         carry on from the app already built and signed in dist/release,
@@ -26,6 +32,28 @@ OUT="$ROOT/dist/release"
 APP="$OUT/Storm-darwin-$ARCH/Storm.app"
 DMG="$ROOT/dist/Storm-$VERSION.dmg"
 [ "$ARCH" = universal ] || DMG="$ROOT/dist/Storm-$VERSION-$ARCH.dmg"
+ZIP="${DMG%.dmg}.zip"
+NOTES="$ROOT/dist/Storm-$VERSION-notes.md"
+
+# The release's words: this version's entry, then how to install it. No entry, no release.
+if [ -z "${STORM_SKIP_NOTARIZE:-}" ]; then
+    mkdir -p "$ROOT/dist"
+    node - "$VERSION" > "$NOTES" <<'JS'
+const version = process.argv[2];
+const entry = require('fs').readFileSync('CHANGELOG.md', 'utf8').split(/^## /m).slice(1).find((part) => part.split(/\s/)[0] === version);
+if (!entry) {
+  console.error(`error: CHANGELOG.md has no entry for ${version}; write one ("## ${version} - <the day>") first`);
+  process.exit(1);
+}
+console.log(`${entry.slice(entry.indexOf('\n') + 1).trim()}
+
+## Install
+
+Download \`Storm-${version}.dmg\`, open it, and drag Storm to Applications. If you already have Storm, replace it.
+
+Needs macOS 13 or later. Runs on Apple silicon and Intel Macs.`);
+JS
+fi
 
 IDENTITY=${STORM_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)}
 [ -n "$IDENTITY" ] || { echo "error: no Developer ID Application certificate in the keychain" >&2; exit 1; }
@@ -103,8 +131,14 @@ fi
 notarize "$DMG"
 xcrun stapler staple "$DMG"
 
-# 5. What a downloader's Mac will check.
+# 5. The app zipped, its ticket with it, for the Storms already installed.
+rm -f "$ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+
+# 6. What a downloader's Mac will check.
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 spctl --assess --type execute --verbose=2 "$APP"
 echo "built $DMG"
+echo "built $ZIP"
+echo "built $NOTES"
 shasum -a 256 "$DMG"

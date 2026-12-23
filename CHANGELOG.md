@@ -1,0 +1,30 @@
+# What's new in Storm
+
+What changed in each version, newest first. Storm shows this list in Settings, under About.
+
+## 0.1.2 - 2026-12-23
+
+Storm updates itself, and shows where X folds a long tweet.
+
+- When a newer version is out, a row above Settings downloads it and restarts Storm into it.
+- Feedback, above Settings, opens a new issue on GitHub with your version filled in.
+- What's new, in Settings under About, lists what changed in each version.
+- With the character limit at 25,000, for X Premium, a long tweet shows where X folds it in the feed. The words after that turn quieter.
+- The text of a tweet runs closer to its copy button.
+
+## 0.1.1 - 2026-12-02
+
+Asking Claude is faster, and dragging a tweet is clearer.
+
+- Asking Claude about a tweet is faster. The answer is ready a few seconds sooner.
+- Dragging a tweet shows where it will land. A copy follows the pointer while the tweet waits, faded, in the place it will drop into.
+- Tweets no longer run under the save status. In a smaller window, the storm fades out before it reaches "saved" and the undo buttons.
+
+## 0.1.0 - 2026-11-24
+
+The first release.
+
+- Write a thread as tweets. Split, merge and reorder them, and attach images. Each storm is a plain Markdown file on your Mac.
+- Post it one tweet at a time, through X's own composer.
+- Ask for a second opinion on a tweet, from your own Claude or ChatGPT subscription, an API key, or a model running on your Mac.
+- Make it yours, with six themes, light and dark, and your own wallpaper.
