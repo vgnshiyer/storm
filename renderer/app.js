@@ -1,4 +1,6 @@
 import { Wallpaper } from './wallpaper.js';
+import { marked } from '../node_modules/marked/lib/marked.esm.js';
+import DOMPurify from '../node_modules/dompurify/dist/purify.es.mjs';
 
 // What a tweet holds: 280, or 25,000 for an X Premium account. Chosen in Settings.
 const LIMITS = [280, 25000];
@@ -316,6 +318,7 @@ function touch() {
   updateWall();
   syncHints();
   syncHistory();
+  if (chatWanted && !talk && !isEmpty(cur)) followChat(); // the first words: there is something to talk about
 }
 
 /** Puts a storm on disk as it stands now, or takes its file away if there is nothing to keep. */
@@ -555,6 +558,7 @@ function show(i) {
   setStatus('saved');
   syncHistory();
   updateWall();
+  followChat();
   if (cur) focusTweet(cur.tweets.length - 1, Infinity);
   saveTabs();
   void document.body.offsetWidth; // the new tab's layout is settled before easing comes back
@@ -872,6 +876,7 @@ async function deleteStorm(s) {
     s.onDisk = false;
     await window.api.trashMedia(s.id); // its images go to the Trash with it
     window.api.saveAsks(s.id, null); // and what was said about its tweets is forgotten
+    window.api.chats.forget(s.id); // with every chat about it
   } catch {
     setStatus('error');
   }
@@ -891,6 +896,7 @@ async function setName(s, name) {
 function toggleSidebar() {
   const collapsed = document.body.classList.toggle('collapsed');
   localStorage.setItem('sidebar', collapsed ? 'collapsed' : 'open');
+  layoutChat();
 }
 
 // The sidebar's width is set by dragging its right edge, between a floor and a ceiling. The
@@ -924,6 +930,7 @@ gripEl.addEventListener('pointerdown', (e) => {
     if (ev.buttons === 0) return stop();
     sideWidth = ev.clientX - grabbed;
     sideWidth = applySideWidth(); // stop at the limits, so dragging back responds at once
+    layoutChat();
   };
   const stop = () => {
     window.removeEventListener('pointermove', move, true);
@@ -1143,6 +1150,7 @@ function takeUp(i) {
 async function startPosting() {
   if (!cur || isEmpty(cur) || post.on) return;
   closeFind(false);
+  if (chatOver) closeChat(false); // it would cover the controls
   post.on = true;
   post.order = cur.tweets.flatMap((_, i) => (hasContent(cur, i) ? [i] : []));
   post.steps = post.order.flatMap((i, place) => [
@@ -1189,15 +1197,18 @@ function stopPosting() {
   document.body.classList.remove('posting');
   markPosting();
   // Writing picks up again at the end of the storm, unless the caret is in some other field.
-  if (cur && !(document.activeElement instanceof HTMLInputElement)) focusTweet(cur.tweets.length - 1, Infinity);
+  if (cur && !ownField()) focusTweet(cur.tweets.length - 1, Infinity);
 }
+
+/** Whether the caret is in a field that is not a tweet: search, find, a name being typed, or the chat. */
+const ownField = () => document.activeElement instanceof HTMLInputElement || $('chat').contains(document.activeElement);
 
 // While posting, Return copies the next tweet and Escape stops, wherever in the window the
 // last click landed. Other fields (search, a name being typed) keep their own keys.
 window.addEventListener(
   'keydown',
   (e) => {
-    if (!post.on || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.target instanceof HTMLInputElement) return;
+    if (!post.on || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || ownField()) return;
     if (e.key !== 'Enter' && e.key !== 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
@@ -1261,6 +1272,7 @@ function stepFind(by) {
 function openFind() {
   if (!cur) return; // nothing to look through on the settings page
   stopPosting(); // the two bars share a corner
+  if (chatOver) closeChat(false); // and it would cover the bar
   if (!find.open) {
     findBack = document.activeElement;
     find.open = true;
@@ -1761,12 +1773,17 @@ function customInstructions() {
   return (localStorage.getItem('custom-instructions') || '').trim().slice(0, 600);
 }
 
-/** What the model is sent: the storm as numbered tweets, which one is meant, and the question. */
-function askRequest(s, i, question) {
-  const tweets = s.tweets.map((text, k) => {
+/** A storm as a model reads it: each tweet under its number, with a word for its images. */
+function numbered(s) {
+  return s.tweets.map((text, k) => {
     const images = s.media[k].length ? `\n(${s.media[k].length === 1 ? 'an image is' : `${s.media[k].length} images are`} attached)` : '';
     return `[${k + 1}]\n${text.trim() || '(nothing written yet)'}${images}`;
   });
+}
+
+/** What the model is sent: the storm as numbered tweets, which one is meant, and the question. */
+function askRequest(s, i, question) {
+  const tweets = numbered(s);
   const named = s.name ? `The storm is called "${s.name}". Its tweets:` : 'The storm, tweet by tweet:';
   const about = `The question is about tweet [${i + 1}] (${measure(s.tweets[i]).count} of ${LIMIT} characters).`;
   return { system: askSystem(), prompt: `${named}\n\n${tweets.join('\n\n')}\n\n${about}\n\nQuestion: ${question}` };
@@ -1979,21 +1996,31 @@ function replyBlocks(text) {
       p.append(...lines.join('\n').split(/([“"][^“”"\n]{2,}[”"])/).map((part, k) => (k % 2 ? el('em', '', part) : part)));
       return p;
     }
-    const wording = lines.join('\n').replace(/^[“"]([^“”"]*)[”"]$/, '$1');
-    const block = el('div', 'offered');
-    const copy = el('button', 'note-btn');
-    copy.type = 'button';
-    copy.dataset.tip = 'Copy';
-    copy.setAttribute('aria-label', 'Copy this wording');
-    copy.append(icon(COPY_ICON, 14, 24));
-    copy.addEventListener('click', async () => {
-      await window.api.copy(wording);
-      copy.replaceChildren(icon(CHECK_ICON, 14, 24));
-      setTimeout(() => copy.replaceChildren(icon(COPY_ICON, 14, 24)), 1200);
-    });
-    block.append(el('div', '', wording), copy);
-    return block;
+    return offeredBlock(lines.join('\n'));
   });
+}
+
+/** A wording the model offered, set apart, with a button to copy it. */
+function offeredBlock(words) {
+  const wording = words.replace(/^[“"]([^“”"]*)[”"]$/, '$1');
+  const block = el('div', 'offered');
+  block.append(el('div', '', wording), copyButton('Copy this wording', wording));
+  return block;
+}
+
+/** A small button that copies some words, and shows a tick for a moment when it has. */
+function copyButton(name, words) {
+  const copy = el('button', 'note-btn');
+  copy.type = 'button';
+  copy.dataset.tip = 'Copy';
+  copy.setAttribute('aria-label', name);
+  copy.append(icon(COPY_ICON, 14, 24));
+  copy.addEventListener('click', async () => {
+    await window.api.copy(words);
+    copy.replaceChildren(icon(CHECK_ICON, 14, 24));
+    setTimeout(() => copy.replaceChildren(icon(COPY_ICON, 14, 24)), 1200);
+  });
+  return copy;
 }
 
 /** A small button in a note: an icon, what it is called, what it does. */
@@ -2022,9 +2049,7 @@ function buildNote(s, note) {
     connect.type = 'button';
     connect.addEventListener('click', () => {
       closeNote(s, note);
-      sectionId = 'ai';
-      localStorage.setItem('settings-section', sectionId);
-      openSettings();
+      openIntelligence();
     });
     const acts = el('div', 'note-acts');
     acts.append(close);
@@ -2148,6 +2173,592 @@ function buildAsk(s, note, box) {
     if (note.open && note.phase === 'asking' && e.relatedTarget && !box.contains(e.relatedTarget)) closeNote(s, note);
   });
   return box;
+}
+
+// ---------- the chat: a conversation about the open storm ----------
+// The sidebar at the right: the left one lists the storms, and this one talks about the one
+// that is open, going with it from tab to tab. The storm goes with every question, as it stands
+// at that moment; the writer's other storms the model looks through itself when a question
+// needs them (chats.js), and is answered here. It reads and answers: it cannot change a word of
+// the storm. A chat is about the one storm and is kept, so it is there to go on with. Brought
+// over from Inquisitive.
+
+const chatEl = $('chat');
+const threadEl = $('chat-thread');
+const chatField = $('chat-field');
+const chatName = $('chat-title'); // held, since it steps out of the page while the chat is renamed
+const STOP_ICON = 'M6.6 4.125h10.8a2.475 2.475 0 0 1 2.475 2.475v10.8a2.475 2.475 0 0 1-2.475 2.475H6.6a2.475 2.475 0 0 1-2.475-2.475V6.6A2.475 2.475 0 0 1 6.6 4.125z'; // Lucide "square", sized to fill 12 of the button's 28px, line and all
+const SEND_ICON = 'M5 12l7-7 7 7M12 19V5'; // Lucide "arrow-up"
+
+/** The chat on screen, while the sidebar is open on a storm with something in it: the storm it is about, its id (null until its
+    first question is kept) and title, and the question being answered (`asking`, its id) with
+    the answer as it comes (`answer`). */
+let talk = null;
+/** Whether the sidebar is wanted: it stays so from one storm to the next, and from one run of
+    the app to the next, until it is closed. */
+let chatWanted = false;
+/** Whether it is open and lies over the pane, there being no room for both side by side. */
+let chatOver = false;
+
+// How wide it is: as it was last dragged to be, by its left edge, between a floor and a
+// ceiling. A double click on the edge puts it back.
+const CHAT_WIDTH = 320;
+const CHAT_MIN = 260;
+const CHAT_MAX = 560;
+const STORM_MIN = 440; // the pane keeps at least this much; with less, the chat lies over it
+const STORM_WIDE = 760; // with less than this, the storm gives up its wide margins beside the chat
+let chatWidth = Number(localStorage.getItem('chat-width')) || CHAT_WIDTH;
+
+function layoutChat() {
+  const collapsed = document.body.classList.contains('collapsed');
+  const room = window.innerWidth - (collapsed ? 16 : applySideWidth() + 8); // for the pane and the chat, less the pane's margins
+  const asked = Math.max(CHAT_MIN, Math.min(CHAT_MAX, chatWidth));
+  // It gives up some of its width before it gives up standing beside the pane.
+  const beside = Math.min(asked, room - STORM_MIN);
+  const over = beside < CHAT_MIN;
+  chatOver = over && document.body.classList.contains('chatting');
+  document.documentElement.style.setProperty('--chat-w', Math.round(over ? Math.min(asked, window.innerWidth - 40) : beside) + 'px');
+  document.body.classList.toggle('chat-over', over);
+  document.body.classList.toggle('chat-snug', !over && room - beside < STORM_WIDE);
+}
+window.addEventListener('resize', layoutChat);
+layoutChat();
+
+$('chat-edge').addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault(); // the caret stays where it is
+  const edge = e.currentTarget;
+  const grabbed = e.clientX - chatEl.getBoundingClientRect().left; // where on the edge the pointer took hold
+  edge.setPointerCapture(e.pointerId);
+  document.body.classList.add('resizing');
+  let moved = false;
+  const move = (to) => {
+    moved = true;
+    chatWidth = Math.max(CHAT_MIN, Math.min(CHAT_MAX, window.innerWidth - to.clientX + grabbed));
+    layoutChat();
+  };
+  const stop = () => {
+    edge.removeEventListener('pointermove', move);
+    edge.removeEventListener('lostpointercapture', stop);
+    document.body.classList.remove('resizing');
+    if (moved) localStorage.setItem('chat-width', String(Math.round(chatWidth)));
+  };
+  edge.addEventListener('pointermove', move);
+  edge.addEventListener('lostpointercapture', stop);
+});
+$('chat-edge').addEventListener('dblclick', () => {
+  localStorage.removeItem('chat-width');
+  chatWidth = CHAT_WIDTH;
+  layoutChat();
+});
+
+// ----- what is said, drawn -----
+
+// An answer is written in Markdown, which marked turns into the page's own elements and
+// DOMPurify then cleans: only what an answer has use for is let through, with no pictures, no
+// styles and nothing that runs.
+const WRITTEN = {
+  ALLOWED_TAGS: ['p', 'br', 'strong', 'b', 'em', 'i', 'del', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
+  ALLOWED_ATTR: ['href', 'start'],
+  ALLOW_DATA_ATTR: false,
+  RETURN_DOM_FRAGMENT: true,
+};
+
+/** An answer's words, as they are shown. A wording it offers (a quote) is set apart with a
+    button to copy it, as in a reply about a tweet. */
+function written(text) {
+  const made = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }), WRITTEN);
+  for (const quote of made.querySelectorAll('blockquote')) {
+    if (quote.parentElement?.closest('blockquote')) continue;
+    for (const br of quote.querySelectorAll('br')) br.replaceWith('\n');
+    const words = [...quote.children].map((part) => part.textContent.replace(/\n\n+/g, '\n').trim()).filter(Boolean).join('\n\n');
+    if (words) quote.replaceWith(offeredBlock(words));
+    else quote.remove();
+  }
+  for (const link of made.querySelectorAll('a')) {
+    if (!/^https?:\/\//i.test(link.getAttribute('href') ?? '')) link.replaceWith(...link.childNodes); // anything else is no link at all
+  }
+  return made;
+}
+
+/** What was looked at for an answer, in a line: the first few things, and how many more. */
+function lookedLine(looked) {
+  const all = [...new Set(looked)];
+  return all.length > 3 ? `${all.slice(0, 3).join(' · ')} · and ${all.length - 3} more` : all.join(' · ');
+}
+
+/** One thing said: a question, or an answer with what was looked at for it, its words, and
+    under them the ways to copy it or (the latest one) to have it answered again. */
+function saying(message) {
+  if (message.role === 'user') return el('div', 'chat-asked', message.text);
+  const made = el('div', 'chat-answer');
+  if (message.looked.length) made.append(el('p', 'chat-looked', lookedLine(message.looked)));
+  const words = el('div', 'chat-words');
+  words.append(written(message.text));
+  made.append(words);
+  if (message.state === 'stopped') made.append(el('p', 'chat-state', 'Stopped'));
+  if (message.state === 'failed') made.append(el('p', 'chat-state', 'It broke off here'));
+  const acts = el('div', 'chat-acts');
+  acts.append(copyButton('Copy this answer', message.text), againButton('Answer again'));
+  made.append(acts);
+  return made;
+}
+
+function againButton(name) {
+  const again = noteButton(RESET_ICON, 24, name, () => askChat(null));
+  again.classList.add('chat-again');
+  return again;
+}
+
+/** An answer that is on its way: where what is being looked at shows, and then its words. */
+function awaited() {
+  const node = el('div', 'chat-answer');
+  const looking = el('p', 'chat-looked');
+  looking.append(aiWaiting());
+  const words = el('div', 'chat-words');
+  node.append(looking, words);
+  return { node, looking, words, looked: [] };
+}
+
+/** How an answer ended, when it did not end well, and the way to ask again. */
+function ended(words, wrong) {
+  const made = el('div', 'chat-ended');
+  made.append(el('p', wrong ? 'chat-state wrong' : 'chat-state', words));
+  if (talk.chat) made.append(againButton('Try again'));
+  return made;
+}
+
+/** Brings the thread to its end: always, or (with `following`) only if it was there already,
+    so an answer coming in does not pull the thread from under someone reading back. */
+let atEnd = true;
+threadEl.addEventListener('scroll', () => (atEnd = threadEl.scrollHeight - threadEl.scrollTop - threadEl.clientHeight < 60));
+function toEnd(following) {
+  if (following && !atEnd) return;
+  threadEl.scrollTop = threadEl.scrollHeight;
+  atEnd = true;
+}
+
+/** The field is as tall as what is written in it, up to a few lines. */
+function fitField() {
+  chatField.style.height = 'auto';
+  chatField.style.height = Math.min(chatField.scrollHeight, 132) + 'px';
+  $('chat-send').classList.toggle('ready', Boolean(talk?.asking || chatField.value.trim()));
+}
+new ResizeObserver(() => toEnd(true)).observe(threadEl);
+
+/** What the chat is called, and the field's button: it asks, or stops the answer on its way. */
+function drawChat() {
+  const busy = Boolean(talk.asking);
+  chatName.textContent = talk.title || 'New chat';
+  const stopping = icon(STOP_ICON, 16, 24);
+  stopping.classList.add('stop');
+  $('chat-send').replaceChildren(busy ? stopping : icon(SEND_ICON, 16, 24));
+  $('chat-send').setAttribute('aria-label', busy ? 'Stop' : 'Ask');
+  fitField();
+}
+
+/** Under the field: the model in use, which pressed lists the others. With one model, or none,
+    there is nothing to choose, and it is not shown. */
+function drawChatModel() {
+  const offered = ai.providers.filter((p) => p.enabled).reduce((sum, p) => sum + p.models.length, 0);
+  $('chat-model').hidden = !ai.model || offered < 2;
+  $('chat-model').firstElementChild.textContent = ai.model?.name ?? '';
+}
+opensAiMenu($('chat-model'), (button) => {
+  placeAiMenu(button, ...modelItems());
+  menuEl.style.left = button.getBoundingClientRect().left + 'px';
+});
+
+const CHAT_STARTS = ['What do you think of this storm?', 'Does it flow from tweet to tweet?', 'Have I written about this before?'];
+
+/** A chat with nothing in it yet: a few things to ask with a click, or, with no model to
+    answer, the way to connect one. */
+function drawEmptyChat() {
+  const made = el('div', 'chat-starts');
+  if (ai && !ai.quick && !ai.model) {
+    made.append(el('p', 'chat-state', 'The chat needs Claude or ChatGPT connected.'), aiButton('Connect…', openIntelligence));
+  } else {
+    for (const words of CHAT_STARTS) {
+      const start = el('button', 'ask-chip', words);
+      start.type = 'button';
+      start.addEventListener('click', () => askChat(words));
+      made.append(start);
+    }
+  }
+  threadEl.replaceChildren(made);
+}
+
+// ----- opening, closing, and going from storm to storm -----
+
+/** Leaves the chat on screen. An answer still on its way is stopped: what had come of it is kept. */
+function leaveChat() {
+  if (talk?.asking) window.api.chats.stop(talk.asking);
+  talk = null;
+}
+
+/** Turns to a storm: to the chat about it that was last added to, or a new one. */
+async function talkAbout(s) {
+  leaveChat();
+  const mine = (talk = { storm: s, chat: null, title: '', asking: null, answer: null });
+  chatField.value = s.unasked ?? ''; // what was being typed about this storm, if it was left unsent
+  threadEl.replaceChildren();
+  chatEl.classList.remove('idle');
+  drawChat();
+  // Which models there are is asked for in full the first time: until then the one named could be the wrong one.
+  if (!ai || ai.quick || !ai.model) {
+    window.api.aiList().then((view) => {
+      ai = view;
+      renderAI();
+      if (talk && !talk.chat && !talk.asking && threadEl.querySelector('.chat-starts')) drawEmptyChat();
+    });
+  }
+  const [last] = await window.api.chats.list(s.id);
+  if (talk !== mine || mine.chat || mine.asking) return; // put away, or something was asked meanwhile
+  if (last) await showChat(last.id);
+  else drawEmptyChat();
+}
+
+/** An empty storm is on screen: there is nothing to talk about until something is written in it. */
+function nothingToTalkAbout() {
+  leaveChat();
+  chatEl.classList.add('idle');
+  chatName.textContent = 'Chat';
+  threadEl.replaceChildren(el('p', 'chat-state', 'Write something, and you can talk about it here.'));
+}
+
+/** Turns the sidebar to what is on screen, now that another tab is or it has been opened. In
+    Settings it steps aside until there is a storm again. */
+function followChat() {
+  const open = chatWanted && Boolean(cur);
+  document.body.classList.toggle('chatting', open);
+  chatEl.inert = !open;
+  layoutChat();
+  if (!open) return leaveChat(); // what it shows stays as it is while it slides away
+  if (isEmpty(cur)) nothingToTalkAbout();
+  else if (talk?.storm !== cur) talkAbout(cur);
+}
+
+let chatBack = 0; // the tweet the caret was last in, to go back to from the chat
+tweetsEl.addEventListener('focusin', () => {
+  const { i, focused } = targetTweet();
+  if (focused) chatBack = i;
+});
+
+/** Opens the sidebar, with the caret in its field. */
+function openChat() {
+  if (!cur) return;
+  hideTip();
+  chatWanted = true;
+  followChat();
+  if (chatOver) closeFind(false);
+  if (talk) chatField.focus({ preventScroll: true });
+}
+
+/** Closes it, and (with `back`) puts the caret back in the storm. */
+function closeChat(back = true) {
+  hideTip();
+  if (back) leaveField();
+  chatWanted = false;
+  followChat();
+}
+
+/** The caret goes from the chat back to where it was in the storm. */
+function leaveField() {
+  if (!cur || !chatEl.contains(document.activeElement)) return;
+  const row = tweetsEl.children[Math.min(chatBack, cur.tweets.length - 1)];
+  row.querySelector('textarea').focus({ preventScroll: true });
+}
+
+/** The button in the title bar, and ⇧⌘K. How it is left is how the app next opens. */
+function toggleChat() {
+  if (!cur) return;
+  if (chatWanted) closeChat();
+  else openChat();
+  localStorage.setItem('chat', chatWanted ? 'open' : 'closed');
+}
+
+/** Shows a chat that is kept: everything said in it, at its end. */
+async function showChat(id) {
+  const mine = talk;
+  const kept = await window.api.chats.read(id);
+  if (!kept || talk !== mine || mine.asking) return;
+  Object.assign(mine, { chat: kept.chat.id, title: kept.chat.title });
+  threadEl.replaceChildren(...kept.messages.map(saying));
+  drawChat();
+  // A question whose answer never came is still there to ask again.
+  if (kept.messages.at(-1)?.role === 'user') threadEl.append(ended('No answer came.', false));
+  toEnd();
+}
+
+/** Starts a chat afresh: nothing is kept of it until something is asked. */
+function newChat() {
+  if (talk.asking) window.api.chats.stop(talk.asking);
+  Object.assign(talk, { chat: null, title: '', asking: null, answer: null });
+  drawEmptyChat();
+  drawChat();
+  chatField.focus();
+}
+
+// ----- asking -----
+
+/** Asks something in the chat: `text`, or (with null) its last question once more, whose answer
+    then gives way to the new one. It goes on the thread at once, and under it the answer as
+    it comes. The storm goes along as it stands now. */
+function askChat(text) {
+  if (!talk || talk.asking) return;
+  const again = text === null;
+  if (!again && !text.trim()) return chatField.focus();
+  if (again && !talk.chat) return;
+  threadEl.querySelector('.chat-starts')?.remove();
+  if (again) while (threadEl.lastElementChild && !threadEl.lastElementChild.classList.contains('chat-asked')) threadEl.lastElementChild.remove();
+  else threadEl.append(saying({ role: 'user', text: text.trim() }));
+  talk.asking = `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  talk.answer = awaited();
+  threadEl.append(talk.answer.node);
+  drawChat();
+  toEnd();
+  const s = talk.storm;
+  const about = [
+    `The storm they are writing now${s.name ? `, called "${s.name}"` : ''}, as it stands at this moment (it may have changed since they last asked):`,
+    ...numbered(s),
+    `A tweet holds ${LIMIT.toLocaleString('en-US')} characters.`,
+  ].join('\n\n');
+  window.api.chats.ask(talk.asking, { chat: talk.chat, storm: s.id, text: again ? '' : text, again, about, rules: customInstructions() });
+}
+
+/** Sends what is typed in the field, or stops the answer that is on its way. */
+function sendChat() {
+  if (talk.asking) return window.api.chats.stop(talk.asking);
+  const text = chatField.value;
+  if (!text.trim()) return;
+  chatField.value = '';
+  delete talk.storm.unasked;
+  askChat(text);
+}
+
+/** What is being looked at, or what the answer waits for, over its words. */
+function lookingAt(answer, words) {
+  answer.looking.replaceChildren(aiWaiting(), ...(words ? [el('span', '', words)] : []));
+  answer.words.replaceChildren();
+  toEnd(true);
+}
+
+// What comes of a question: first that it is kept (and, of a new chat, what it is called), then
+// the answer as it is said, then how it ended.
+window.api.chats.onPart((id, part) => {
+  if (!talk || id !== talk.asking) return; // left: main keeps what comes of it
+  const { answer } = talk;
+  if (part.chat) {
+    Object.assign(talk, { chat: part.chat.id, title: part.chat.title });
+    return drawChat();
+  }
+  if (part.looking) return lookingAt(answer, '');
+  if (part.said !== undefined) {
+    if (!part.said.trim()) return;
+    answer.looking.replaceChildren(lookedLine(answer.looked));
+    answer.words.replaceChildren(written(part.said));
+    return toEnd(true);
+  }
+  // The answer as it was kept takes the place of the one that was coming; if nothing came, it goes.
+  Object.assign(talk, { asking: null, answer: null });
+  // With nothing connected to answer it, a first question goes back to the field, and the way to connect is shown.
+  if (part.error && !talk.chat && !ai?.model) {
+    if (!chatField.value) chatField.value = threadEl.querySelector('.chat-asked')?.textContent ?? '';
+    talk.storm.unasked = chatField.value;
+    drawEmptyChat();
+    return drawChat();
+  }
+  if (part.answer) answer.node.replaceWith(saying(part.answer));
+  else answer.node.remove();
+  if (part.error) threadEl.append(ended(part.error, true));
+  else if (part.stopped && !part.answer) threadEl.append(ended('Stopped', false));
+  drawChat();
+  toEnd(true);
+});
+
+// ----- what the model may look at: the writer's other storms -----
+
+const FOUND_STORMS = 20; // how many storms a search tells of, and how many tweets of each
+const FOUND_TWEETS = 5;
+const READ_MOST = 60e3; // how many letters of a storm are read at a time
+/** Words made plain, to look for: no capitals, no accents, and one kind of apostrophe. */
+const plainly = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[‘’]/g, "'").toLowerCase();
+const cutTo = (text, most) => (text.length > most ? text.slice(0, most - 1).trimEnd() + '…' : text);
+
+/** Each gives { text, label, doing }: what was found, for the model; and what was done, for the
+    writer, once it is and while it is. */
+const LOOKERS = {
+  search_storms(open, input) {
+    const words = String(input.words ?? '').replace(/["“”]/g, ' ').trim();
+    const wanted = plainly(words).split(/\s+/).filter(Boolean);
+    const has = (text) => {
+      const plain = plainly(text);
+      return wanted.every((word) => plain.includes(word));
+    };
+    const others = storms.filter((s) => s !== open && !isBlank(s)).sort((a, b) => b.mtime - a.mtime);
+    const found = others.map((s) => ({ s, at: wanted.length ? s.tweets.flatMap((t, k) => (t.trim() && has(t) ? [k] : [])) : [] })).filter(({ s, at }) => !wanted.length || at.length || has(s.name));
+    const shown = found.slice(0, wanted.length ? FOUND_STORMS : 200);
+    const lines = shown.map(({ s, at }) => {
+      const head = `id: ${s.id}\nname: ${cutTo(titleOf(s), 120)}\n${plural(tweetCount(s))}, last changed ${new Date(s.mtime).toDateString()}`;
+      const tweets = at.slice(0, FOUND_TWEETS).map((k) => `[${k + 1}] ${cutTo(s.tweets[k].trim(), 600)}`);
+      if (at.length > FOUND_TWEETS) tweets.push(`(and ${at.length - FOUND_TWEETS} more tweets in it)`);
+      return [head, ...tweets].join('\n');
+    });
+    if (found.length > shown.length) lines.push(`(and ${found.length - shown.length} more storms)`);
+    const nothing = others.length ? `None of their ${others.length} other storms has that in it.` : 'They have no other storms.';
+    const short = cutTo(words, 40);
+    return { text: lines.join('\n\n') || nothing, label: words ? `Searched for “${short}”` : 'Listed your storms', doing: words ? `Searching for “${short}”` : 'Listing your storms' };
+  },
+  read_storm(_open, input) {
+    const s = storms.find((x) => x.id === input.id && !isBlank(x));
+    if (!s) return { text: 'There is no storm with that id. Search for it first.', label: '', doing: '' };
+    const all = numbered(s);
+    const from = Math.min(Math.max(1, Math.round(Number(input.from) || 1)), all.length);
+    let to = from - 1;
+    let size = 0;
+    do size += all[to++].length;
+    while (to < all.length && size + all[to].length <= READ_MOST);
+    const name = cutTo(titleOf(s), 40);
+    const rest = to < all.length ? `\n\n(There is more: the next part begins at tweet ${to + 1}.)` : '';
+    return { text: `${titleOf(s)}\n${plural(tweetCount(s))}, last changed ${new Date(s.mtime).toDateString()}\n\n${all.slice(from - 1, to).join('\n\n')}${rest}`, label: `Read “${name}”`, doing: `Reading “${name}”` };
+  },
+};
+
+window.api.chats.onLook((key, id, name, input) => {
+  // Only the question now being answered may look.
+  if (!talk || id !== talk.asking) return window.api.chats.looked(key, 'The question was put away.', '');
+  let found;
+  try {
+    found = LOOKERS[name](talk.storm, input);
+  } catch (error) {
+    found = { text: `That could not be looked up (${error.message}).`, label: '', doing: '' };
+  }
+  if (found.label) talk.answer.looked.push(found.label);
+  lookingAt(talk.answer, found.doing);
+  window.api.chats.looked(key, found.text, found.label);
+});
+
+// ----- the panel's own controls -----
+
+$('open-chat').addEventListener('mousedown', (e) => e.preventDefault()); // the caret goes to the chat's field, not the button
+$('open-chat').addEventListener('click', toggleChat);
+$('chat-new').addEventListener('click', newChat);
+$('chat-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  sendChat();
+});
+chatField.addEventListener('input', () => {
+  if (talk) talk.storm.unasked = chatField.value;
+  fitField();
+});
+chatField.addEventListener('keydown', (e) => {
+  // Return asks; Shift-Return starts a new line.
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  if (!talk.asking) sendChat();
+});
+chatEl.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.isComposing || menuEl.matches(':popover-open')) return; // an open menu takes the key for itself
+  e.preventDefault();
+  // Back to the writing. The chat stays beside it, unless it is over it.
+  if (chatOver) closeChat();
+  else leaveField();
+});
+// A press on the field's surround puts the caret in it.
+$('chat-box').addEventListener('mousedown', (e) => {
+  if (e.target !== e.currentTarget) return;
+  e.preventDefault();
+  chatField.focus();
+});
+threadEl.addEventListener('click', (e) => {
+  const link = e.target.closest('a');
+  if (!link) return;
+  e.preventDefault();
+  window.api.openLink(link.getAttribute('href'));
+});
+
+// The chats about this storm, the one last added to first, the one on screen ticked; under
+// them, what can be done with that one.
+opensAiMenu($('chat-list'), async (button) => {
+  const mine = talk;
+  menuEl.style.visibility = 'hidden'; // it opens at once, and is seen when it is filled and in its place
+  const chats = await window.api.chats.list(mine.storm.id);
+  menuEl.style.visibility = '';
+  if (talk !== mine) return menuEl.hidePopover();
+  const items = [el('div', 'picker-label', chats.length ? 'Chats about this storm' : 'No chats about this storm yet')];
+  for (const chat of chats) {
+    const item = menuItem(CHECK_ICON, chat.title, () => {
+      if (chat.id === talk?.chat) return;
+      if (talk.asking) window.api.chats.stop(talk.asking);
+      Object.assign(talk, { asking: null, answer: null });
+      showChat(chat.id);
+    });
+    if (chat.id !== mine.chat) item.classList.add('unticked');
+    items.push(item);
+  }
+  if (mine.chat) {
+    const remove = menuItem(DELETE_ICON, 'Delete', () => setTimeout(() => sureToDelete(button, mine)));
+    remove.classList.add('danger');
+    items.push(el('div', 'picker-label', 'This chat'), menuItem($('new').querySelector('svg'), 'Rename', renameChat), remove);
+  }
+  placeAiMenu(button, ...items);
+});
+
+/** A chat cannot be put back once it is deleted, so it is asked twice. */
+function sureToDelete(button, mine) {
+  if (talk !== mine) return;
+  const yes = menuItem(DELETE_ICON, 'Delete', () => dropChat(mine.chat));
+  yes.classList.add('danger');
+  placeAiMenu(button, el('div', 'picker-label', 'Delete this chat for good?'), yes, menuItem(CLOSE_BIG, 'Keep it', () => {}));
+  menuEl.dataset.owner = '';
+  menuEl.showPopover();
+}
+const CLOSE_BIG = 'M18 6L6 18M6 6l12 12'; // Lucide "x"
+
+/** Takes a chat away for good: the one about this storm that was last added to takes its place, or a new one. */
+async function dropChat(id) {
+  const mine = talk;
+  if (mine.asking) window.api.chats.stop(mine.asking);
+  Object.assign(mine, { chat: null, title: '', asking: null, answer: null });
+  await window.api.chats.remove(id);
+  const [last] = await window.api.chats.list(mine.storm.id);
+  if (talk !== mine || mine.chat || mine.asking) return;
+  if (last) return showChat(last.id);
+  drawEmptyChat();
+  drawChat();
+}
+
+/** The chat's name is written over where it stands: Return, or leaving it, keeps the new name; Escape the old. */
+function renameChat() {
+  const mine = talk;
+  const input = el('input', 'chat-rename');
+  input.type = 'text';
+  input.value = mine.title;
+  input.maxLength = NAME_MAX;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'Chat name');
+  chatName.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = (keep) => {
+    if (done) return;
+    done = true;
+    const called = cleanName(input.value);
+    input.replaceWith(chatName);
+    if (!keep || !called || called === mine.title || !mine.chat) return;
+    mine.title = called;
+    window.api.chats.rename(mine.chat, called);
+    if (talk === mine) drawChat();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+    e.preventDefault();
+    e.stopPropagation(); // Escape here does not also put the chat away
+    finish(e.key === 'Enter');
+    chatField.focus();
+  });
+  input.addEventListener('blur', () => finish(true));
 }
 
 // ---------- wallpaper ----------
@@ -2563,6 +3174,7 @@ function opensAiMenu(button, fill) {
 
 function renderAI() {
   if (!ai) return;
+  drawChatModel();
   $('ai-providers').replaceChildren(
     ...ai.providers.map((p) => {
       const row = el('div', 'settings-row');
@@ -2637,9 +3249,9 @@ function addRow() {
   return row;
 }
 
-// The model menu: each switched-on connection's models under its name, the one in use ticked.
-// Models added from the same place stand under one heading.
-opensAiMenu($('ai-model'), (button) => {
+/** The model menu: each switched-on connection's models under its name, the one in use ticked.
+    Models added from the same place stand under one heading. */
+function modelItems() {
   const items = [];
   let heading = null;
   for (const p of ai.providers.filter((x) => x.enabled && x.models.length)) {
@@ -2654,8 +3266,9 @@ opensAiMenu($('ai-model'), (button) => {
       items.push(item);
     }
   }
-  placeAiMenu(button, ...items);
-});
+  return items;
+}
+opensAiMenu($('ai-model'), (button) => placeAiMenu(button, ...modelItems()));
 
 /** Looks over this Mac again and redraws. The first time, the page is drawn at once from
     what is already known (the connections, with their state still unknown), then again as
@@ -3070,6 +3683,13 @@ function openSettings() {
   show(tabs.indexOf(SETTINGS));
 }
 
+/** Opens Settings on the Intelligence page, where a model is connected. */
+function openIntelligence() {
+  sectionId = 'ai';
+  localStorage.setItem('settings-section', sectionId);
+  openSettings();
+}
+
 $('settings-back').addEventListener('click', () => closeTab(tabs.indexOf(SETTINGS)));
 
 $('wallpaper-choose').addEventListener('click', async () => {
@@ -3134,10 +3754,11 @@ const MENU = {
   find: openFind,
   post: startPosting,
   ask: () => openAsk(),
+  chat: toggleChat,
   // In a tweet, Undo and Redo step through the storm's history; in any other field
-  // (search, find, a name being typed) they are that field's own.
-  undo: () => (cur && !(document.activeElement instanceof HTMLInputElement) ? stepHistory(true) : document.execCommand('undo')),
-  redo: () => (cur && !(document.activeElement instanceof HTMLInputElement) ? stepHistory(false) : document.execCommand('redo')),
+  // (search, find, a name being typed, the chat) they are that field's own.
+  undo: () => (cur && !ownField() ? stepHistory(true) : document.execCommand('undo')),
+  redo: () => (cur && !ownField() ? stepHistory(false) : document.execCommand('redo')),
   settings: openSettings,
 };
 window.api.onMenu((action) => MENU[action]?.());
@@ -3146,6 +3767,8 @@ setInterval(renderList, 60e3);
 
 (async function init() {
   if (localStorage.getItem('sidebar') === 'collapsed') document.body.classList.add('collapsed');
+  layoutChat();
+  chatWanted = localStorage.getItem('chat') === 'open' && !document.body.classList.contains('chat-over'); // not over the storm unasked
 
   const files = await window.api.list();
   storms = files.map((f) => ({ id: f.id, ...parse(f.text), mtime: f.mtime, onDisk: true }));

@@ -4,12 +4,16 @@
 //   the reply.
 // - an endpoint: an address that answers as a model API, with the user's own API key if it
 //   wants one. A model running on this Mac (Ollama, LM Studio) is reached the same way.
+// Each is asked two kinds of thing: one question about a tweet (`ask`, `askEndpoint`), or the
+// next turn of a conversation, in which the model may look things up in the user's storms
+// (`chat`, `chatEndpoint`).
 
 const { spawn, execFileSync } = require('node:child_process');
 const Anthropic = require('@anthropic-ai/sdk');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const pi = require('./pi');
 const VERSION = require('./package.json').version;
 
 /** Each way in: the subscription, the tool that carries it, and how that tool is asked. */
@@ -148,8 +152,15 @@ const byId = (id) => PROVIDERS.find((p) => p.id === id) || null;
 // ---------- Codex's app server ----------
 
 /** The user's own Codex setup names servers of tools (MCP) that Codex would start for every
-    conversation, and apps it is connected to. A second opinion on a tweet needs none of
-    them, and waits for each: these arguments switch them off for this run. */
+    conversation, and apps it is connected to. A question about a storm needs none of them,
+    and waits for each: these arguments switch them off for this run.
+
+    Codex also has ways of its own to look round this Mac: its "read only" lets it run
+    commands and open any picture, or send a helper to. None of that is Storm's to allow for a
+    question about a tweet, nor is searching the web, so they are off too, and what it is handed
+    is all it has. Each is set as a line of Codex's config rather than with --disable, which
+    stops a Codex that has not heard of one of them; a line it does not know, it passes over. */
+const CODEX_OFF = ['apps', 'plugins', 'shell_tool', 'unified_exec', 'view_image', 'image_generation', 'multi_agent', 'multi_agent_v2'];
 function codexQuiet() {
   let names = [];
   try {
@@ -158,7 +169,8 @@ function codexQuiet() {
   } catch {
     // no setup of its own: nothing to switch off
   }
-  return [...names.flatMap((name) => ['-c', `mcp_servers.${name}.enabled=false`]), '--disable', 'apps'];
+  const off = [...names.map((name) => `mcp_servers.${name}.enabled=false`), ...CODEX_OFF.map((name) => `features.${name}=false`), 'agents.enabled=false', 'web_search="disabled"'];
+  return off.flatMap((line) => ['-c', line]);
 }
 
 /** One question to Codex through `codex app-server`: a program that takes requests and sends
@@ -166,8 +178,12 @@ function codexQuiet() {
     that is not kept (the instructions go in as the conversation's own, the question as its one
     message), and stops it and everything it started when the reply is whole. `onText` is
     handed the reply's words as they come. An error marked `final` is Codex's answer to the
-    question (it failed, or took too long); any other means the server could not be spoken to. */
-function codexTurn(file, { system, prompt, model, effort }, { onText, signal, timeout = 120e3 } = {}) {
+    question (it failed, or took too long); any other means the server could not be spoken to.
+
+    `tools` are Storm's own that the model may use on its way to the reply, each { name,
+    description, schema, run }: Codex asks for one here, and is sent what it found. `onUse` is
+    told which. The words then begin again, and the reply is what is said last. */
+function codexTurn(file, { system, prompt, model, effort, tools = [] }, { onText, onUse, signal, timeout = 120e3 } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const cwd = workDir();
@@ -200,12 +216,29 @@ function codexTurn(file, { system, prompt, model, effort }, { onText, signal, ti
 
     let said = ''; // the message being written
     let answer = ''; // the last message written in full
+    let used = 0;
+    /** Codex asking for one of Storm's tools: it is run here, and what it found sent back. */
+    const use = async ({ tool, arguments: input }) => {
+      const one = tools.find((t) => t.name === tool);
+      if (!one) return 'There is no such tool.';
+      if (++used > pi.USES) return 'Enough has been looked up for one answer. Answer now, from what you have.';
+      onUse?.(one.name);
+      try {
+        return String(await one.run(input ?? {}));
+      } catch (e) {
+        return `That could not be looked up (${e.message}).`;
+      }
+    };
     const heard = (m) => {
       if (m.method === undefined) {
         const w = waiting.get(m.id);
         waiting.delete(m.id);
         if (m.error) w?.no(new Error(String(m.error.message || 'Codex refused the request.')));
         else w?.ok(m.result);
+        return;
+      }
+      if (m.id !== undefined && m.method === 'item/tool/call') {
+        use(m.params ?? {}).then((text) => !settled && write({ id: m.id, result: { success: true, contentItems: [{ type: 'inputText', text }] } }));
         return;
       }
       // Codex asking leave to do something (run a command, change a file): not here.
@@ -242,9 +275,9 @@ function codexTurn(file, { system, prompt, model, effort }, { onText, signal, ti
     child.on('close', () => finish(new Error(reason(err, {}, 'Codex'))));
 
     (async () => {
-      await request('initialize', { clientInfo: { name: 'storm', title: 'Storm', version: VERSION } });
+      await request('initialize', { clientInfo: { name: 'storm', title: 'Storm', version: VERSION }, ...(tools.length && { capabilities: { experimentalApi: true } }) });
       write({ method: 'initialized' });
-      const started = await request('thread/start', { cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true, ...(system && { developerInstructions: system }), ...(model && { model }) });
+      const started = await request('thread/start', { cwd, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true, ...(system && { developerInstructions: system }), ...(model && { model }), ...(tools.length && { dynamicTools: tools.map(({ name, description, schema }) => ({ type: 'function', name, description, inputSchema: schema })) }) });
       await request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: prompt }], ...(effort && { effort }) });
     })().catch((e) => finish(e));
   });
@@ -584,6 +617,181 @@ async function checkEndpoint(endpoint, { signal } = {}) {
   }
 }
 
+// ---------- a conversation ----------
+// The chat (chats.js) sends a conversation, `{ system, messages, tools, note, model, effort }`:
+// `messages` is all of it, oldest first, each { role, text }, the last of them the question;
+// `tools` are Storm's own that the model may use as it answers, each { name, description,
+// input, schema, run } (`input` as zod has what it takes, `schema` as JSON Schema); and `note`
+// is the line that tells it of them, left out where it cannot have them. Each way in resolves
+// with the reply's text. `onText` is handed the words being said now, whole so far: they begin
+// again once a tool has been used, which `onUse` is told of by name.
+
+const LONG = 300e3; // how long an answer may take, tools and all
+const TURNS = 12; // how many times Claude may go between its tools and its answer
+const joined = (...parts) => parts.filter(Boolean).join('\n\n');
+
+/** A tool that takes one prompt is given the conversation as one: what was said before goes
+    in ahead of the question, in order. */
+function asOne(messages) {
+  if (messages.length < 2) return messages[0]?.text ?? '';
+  const before = messages.slice(0, -1).map((one) => `${one.role === 'assistant' ? 'You answered' : 'The writer asked'}:\n${one.text}`);
+  return `This is a conversation with the writer. So far:\n\n${before.join('\n\n')}\n\nThe writer now asks:\n${messages.at(-1).text}`;
+}
+
+// Started from inside a Claude Code session, the app is handed that session's own variables,
+// and a Claude Code run with them takes itself for the session's child and looks to it to be
+// signed in. It is run without them, as it is when the app is opened from the Dock.
+const SESSION = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_.+|CLAUDE_AGENT_SDK_.+)$/;
+function surroundings(file) {
+  const inside = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
+  const own = Object.entries(process.env).filter(([name]) => !(inside && SESSION.test(name)));
+  return { ...Object.fromEntries(own), PATH: [path.dirname(file), ...BIN_DIRS, process.env.PATH].filter(Boolean).join(path.delimiter) };
+}
+
+/** Claude, through Claude Code. Anthropic's Agent SDK runs it, with none of Claude Code's own
+    tools and none of the user's own setup, and keeping nothing; Storm's tools run here. */
+async function chatClaude(file, { system, note, messages, tools, model, effort }, { onText, onUse, signal, timeout = LONG } = {}) {
+  const { query, tool, createSdkMcpServer } = await import('@anthropic-ai/claude-agent-sdk');
+  const made = tools.map((one) =>
+    tool(one.name, one.description, one.input, async (input) => {
+      onUse?.(one.name);
+      return { content: [{ type: 'text', text: String(await one.run(input)) }] };
+    })
+  );
+  const stop = new AbortController();
+  const off = () => stop.abort();
+  if (signal?.aborted) off();
+  else signal?.addEventListener('abort', off, { once: true });
+  let timedOut = false;
+  const timer = setTimeout(() => ((timedOut = true), off()), timeout);
+  // The SDK takes what is asked as a stream of messages when it is to run tools here.
+  async function* asked() {
+    yield { type: 'user', message: { role: 'user', content: asOne(messages) }, parent_tool_use_id: null, session_id: '' };
+  }
+  let said = '';
+  let result = null;
+  let errors = '';
+  try {
+    const events = query({
+      prompt: asked(),
+      options: {
+        pathToClaudeCodeExecutable: file,
+        systemPrompt: joined(system, made.length && note),
+        ...(model && { model }),
+        ...(effort && { effort }),
+        tools: [], // none of Claude Code's own
+        ...(made.length && { mcpServers: { storm: createSdkMcpServer({ name: 'storm', version: VERSION, tools: made }) }, allowedTools: tools.map((one) => `mcp__storm__${one.name}`) }),
+        strictMcpConfig: true,
+        settingSources: [], // none of the user's own Claude Code setup
+        persistSession: false,
+        includePartialMessages: true,
+        maxTurns: TURNS,
+        cwd: workDir(),
+        abortController: stop,
+        env: { ...surroundings(file), CLAUDE_AGENT_SDK_CLIENT_APP: `storm/${VERSION}` },
+        stderr: (data) => (errors += data),
+      },
+    });
+    for await (const one of events) {
+      if (one.type === 'result') result = one;
+      if (one.type !== 'stream_event') continue;
+      if (one.event?.type === 'message_start') said = '';
+      const delta = one.event?.delta;
+      if (delta?.type === 'text_delta' && delta.text) onText?.((said += delta.text));
+    }
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    // Claude Code ends this way after a reply that is an error too: then the reply says why.
+    throw new Error(reason(told(result) || errors || e.message, { timedOut }, 'Claude Code'));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', off);
+  }
+  if (result?.subtype === 'success' && !result.is_error && typeof result.result === 'string' && result.result.trim()) return result.result.trim();
+  if (result?.subtype === 'error_max_turns') throw new Error('Claude went on looking through your storms without settling on an answer.');
+  throw new Error(reason(told(result) || errors, { timedOut }, 'Claude Code'));
+}
+/** What a result that is no answer says went wrong: its own words, or the errors listed with it. */
+const told = (result) => [result?.result, ...(Array.isArray(result?.errors) ? result.errors : [])].filter((one) => typeof one === 'string' && one.trim()).join('\n');
+
+/** ChatGPT, through Codex's app server. A Codex that has no such server, or none that takes
+    tools, is run the plain way, without them. */
+async function chatCodex(file, { system, note, messages, tools, model, effort }, { onText, onUse, signal, timeout = LONG } = {}) {
+  const prompt = asOne(messages);
+  let used = false;
+  try {
+    return await codexTurn(file, { system: joined(system, note), prompt, tools, model, effort }, { onText, onUse: (name) => ((used = true), onUse?.(name)), signal, timeout });
+  } catch (e) {
+    if (signal?.aborted || e.final || used) throw e;
+    return byId('chatgpt').askWhole(file, { system, prompt, model, effort }, { signal, timeout });
+  }
+}
+
+/** One turn of a conversation through a provider's own tool. */
+async function chat(id, request, options) {
+  const provider = byId(id);
+  if (!provider) throw new Error('No AI is connected.');
+  const file = await find(provider.bin);
+  if (!file) throw new Error(`${provider.tool} was not found on this Mac.`);
+  return (id === 'claude' ? chatClaude : chatCodex)(file, request, options);
+}
+
+/** Why an endpoint gave no reply, in a line: from what pi-ai or the address itself said. */
+function endpointReason(said, { host, model, isAnthropic }) {
+  const who = isAnthropic ? 'Anthropic' : host;
+  if (/\b(401|403)\b|authentication_error|permission_error|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key/i.test(said)) return 'The API key was not accepted.';
+  if (isAnthropic && /\b404\b|not_found_error/i.test(said)) return `Anthropic has no model called ${model}.`;
+  if (/\b429\b|rate_limit/i.test(said)) return `${who} is turning requests away for now. Try again in a moment.`;
+  if (/timed? ?out/i.test(said)) return `${who} took too long to reply.`;
+  if (/connection error|fetch failed|ECONNREFUSED|ENOTFOUND/i.test(said)) return isAnthropic ? 'Anthropic could not be reached.' : `Nothing answered at ${host}.`;
+  // The address's own words, where it sent any, out of what it sent them in.
+  try {
+    const sent = JSON.parse(/\{[\s\S]*\}/.exec(said)?.[0] ?? '');
+    const own = typeof sent.error === 'string' ? sent.error : sent.error?.message || sent.message;
+    if (typeof own === 'string' && own.trim()) return own.trim().slice(0, 400);
+  } catch {
+    // not JSON: as it was said
+  }
+  if (/\b404\b/.test(said)) return `${host} does not answer as a model API at this address.`;
+  return said.replace(/^\d{3}:?\s*/, '').slice(0, 400) || `${who} gave no reply.`;
+}
+
+/** One turn of a conversation with an endpoint's model, through pi (pi.js). A model that turns
+    tools down (many that run on this Mac take none) is asked once more without them. The key
+    goes to the address it was given for and nowhere else: pi-ai is told where to go, so nothing
+    set for other programs on this Mac can send it elsewhere. */
+async function chatEndpoint({ url, key, model }, { system, note, messages, tools, effort }, { onText, onUse, signal, timeout = LONG } = {}) {
+  const isAnthropic = speaksAnthropic(url);
+  const { host } = new URL(url);
+  if (isAnthropic && !key) throw new Error('Anthropic needs an API key.');
+  const asked = await pi.describe(isAnthropic ? 'anthropic-messages' : 'openai-completions', model, isAnthropic ? 'https://api.anthropic.com' : url, { most: isAnthropic ? 8192 : 0 });
+  const late = AbortSignal.timeout(timeout);
+  const off = AbortSignal.any([signal, late].filter(Boolean));
+  const once = (using) =>
+    new Promise((resolve) => {
+      let said = '';
+      // An address that wants no key is sent none: pi-ai must be given something for one, so it is told to leave it out.
+      pi.ask({ model: asked, key: async () => key || 'none', headers: key ? undefined : { Authorization: null }, instructions: joined(system, using.length && note), messages, effort, tools: using, signal: off }, (part) => {
+        if (part.delta) {
+          said += part.delta;
+          const answer = answerOf(said).trimStart();
+          if (answer) onText?.(answer);
+        } else if (part.looking) {
+          said = '';
+          onUse?.(part.looking);
+        } else resolve(part);
+      });
+    });
+  let end = await once(tools);
+  if (end.error && tools.length && !end.text && /tool|function/i.test(end.error)) end = await once([]);
+  if (signal?.aborted) throw signal.reason;
+  if (end.stopped || late.aborted) throw new Error(`${isAnthropic ? 'Anthropic' : host} took too long to reply.`);
+  if (end.error) throw new Error(/declined|refus/i.test(end.error) && isAnthropic ? 'Claude declined to answer this.' : endpointReason(end.error, { host, model, isAnthropic }));
+  const text = answerOf(end.text).trim();
+  if (!text) throw new Error(`${model} gave no reply.`);
+  return text;
+}
+
 // ---------- what main.js calls ----------
 
 /** The providers as the settings page lists them, before anything has been looked for. */
@@ -685,4 +893,6 @@ module.exports = {
   endpointModels,
   askEndpoint,
   checkEndpoint,
+  chat,
+  chatEndpoint,
 };

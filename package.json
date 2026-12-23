@@ -8,16 +8,22 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "package": "electron-packager . Storm --platform=darwin --arch=arm64 --icon=assets/icon.icns --app-bundle-id=me.vgnshiyer.storm --out=dist --overwrite --ignore='^/design' --ignore='^/dist' && codesign --force --deep --sign - dist/Storm-darwin-arm64/Storm.app"
+    "package": "electron-packager . Storm --platform=darwin --arch=arm64 --icon=assets/icon.icns --app-bundle-id=me.vgnshiyer.storm --out=dist --overwrite --ignore='^/design' --ignore='^/dist' --ignore='/node_modules/@anthropic-ai/claude-agent-sdk-' --ignore='/node_modules/(@napi-rs|@google|@aws-sdk|@aws|@smithy|protobufjs|@protobufjs|@types)(/|$)' && codesign --force --deep --sign - dist/Storm-darwin-arm64/Storm.app"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",
     "electron": "^45.4.1"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.357",
     "@anthropic-ai/sdk": "^1.13.0",
+    "@earendil-works/pi-agent-core": "1.6.1",
+    "@earendil-works/pi-ai": "1.6.1",
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@fontsource-variable/schibsted-grotesk": "^5.3.0",
-    "@paper-design/shaders": "^0.0.82"
+    "@paper-design/shaders": "^0.0.82",
+    "dompurify": "^3.5.2",
+    "marked": "18.3.0",
+    "zod": "^4.6.7"
   }
 }

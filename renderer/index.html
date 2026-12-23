@@ -20,11 +20,13 @@
       </button>
       <div id="tabs"></div>
       <button id="open-tab" class="icon-btn" popovertarget="picker" data-tip="New tab" data-keys="⌘T" aria-label="New tab"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg></button>
+      <button id="open-chat" class="icon-btn" data-tip="Toggle chat" data-keys="⇧⌘K" aria-label="Toggle chat"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0zM20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5zM15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5z" /></svg></button>
     </header>
     <div id="picker" popover></div>
     <div id="row-menu" popover></div>
 
     <div id="side-resize" aria-hidden="true"></div>
+    <div id="chat-edge" aria-hidden="true"></div>
 
     <aside id="sidebar">
       <div id="side-storms">
@@ -293,6 +295,10 @@
                 <span class="caps"><kbd>⌘</kbd><kbd>B</kbd></span>
               </div>
               <div class="settings-row">
+                <div class="row-title">Show or hide the chat</div>
+                <span class="caps"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>K</kbd></span>
+              </div>
+              <div class="settings-row">
                 <div class="row-title">Settings</div>
                 <span class="caps"><kbd>⌘</kbd><kbd>P</kbd></span>
               </div>
@@ -336,6 +342,22 @@
         </div>
       </div>
     </main>
+
+    <aside id="chat" aria-label="Chat" inert>
+      <header id="chat-head">
+        <h2 id="chat-title"></h2>
+        <button id="chat-list" class="icon-btn" type="button" data-tip="Previous chats" aria-label="Previous chats"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2" /></svg></button>
+        <button id="chat-new" class="icon-btn" type="button" data-tip="New chat" aria-label="New chat"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 4.25H9.5a5.25 5.25 0 0 0-5.25 5.25v5a5.25 5.25 0 0 0 5.25 5.25h5a5.25 5.25 0 0 0 5.25-5.25v-2M17.6 3.85a1.8 1.8 0 0 1 2.55 2.55l-7.3 7.3a2 2 0 0 1-.93.52l-2.42.58.58-2.42a2 2 0 0 1 .52-.93z" /></svg></button>
+      </header>
+      <div id="chat-thread" aria-live="polite"></div>
+      <form id="chat-form">
+        <div id="chat-box">
+          <textarea id="chat-field" rows="1" placeholder="Ask about this storm" aria-label="Ask about this storm" spellcheck="false"></textarea>
+          <button id="chat-send" type="submit" aria-label="Ask"></button>
+        </div>
+        <button id="chat-model" type="button" aria-label="Model" hidden><span></span><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg></button>
+      </form>
+    </aside>
 
     <dialog id="ai-dialog" aria-labelledby="ai-dialog-title">
       <h2 id="ai-dialog-title"></h2>

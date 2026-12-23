@@ -30,6 +30,8 @@ Storm is a quiet Mac app for writing threads before you post them. One thought p
 
 `⌘K` on a tweet asks about it: **What do you think?**, **Critique it**, **Tighten it**, **Check the flow**, or your own question. The whole storm goes along, so the reply knows the thread. Any wording it offers comes in its own block, ready to copy. Keep a reply and it stays with its tweet.
 
+`⇧⌘K` opens a chat about the whole storm, in a sidebar at the right that follows you from tab to tab. It can look through your other storms when a question needs them (**Have I written about this before?**), and says which it looked at. It reads and answers; it never changes a word. Each storm keeps its chats.
+
 Storm uses an AI you already have. Connect one in Settings → Intelligence:
 
 - **Claude** through [Claude Code](https://claude.com/claude-code), or **ChatGPT** through [Codex](https://github.com/openai/codex), signed in to your own subscription. Storm holds no account or password; it hands the tool the words and reads the reply.
@@ -58,6 +60,7 @@ Six themes (Storm, X, Catppuccin, Gruvbox, Everforest, One), each in light and d
 | Merge up | `⌘⌫` |
 | Delete tweet | `⇧⌘⌫` |
 | Ask about the tweet | `⌘K` |
+| Toggle chat | `⇧⌘K` |
 | Post to X | `⇧⌘↵` |
 | Undo, redo | `⌘Z`, `⇧⌘Z` |
 | Find in storm | `⌘F` |
@@ -83,7 +86,7 @@ The second tweet.
 
 A tweet's images sit in a folder beside the file, named after the storm. You can read, edit, sync or back up these files with anything.
 
-Settings, open tabs and kept replies are in `~/Library/Application Support/Storm`.
+Settings, open tabs, kept replies and chats are in `~/Library/Application Support/Storm`.
 
 ## Get it
 
@@ -120,7 +123,8 @@ That writes `dist/Storm-darwin-arm64/Storm.app`, which you can move to Applicati
 Storm is an Electron app with no build step:
 
 - `main.js`: the window, the menu, files, clipboard and the hand-off to X
-- `ai.js`: how Ask reaches a model (a signed-in command-line tool, or an endpoint)
+- `ai.js` and `pi.js`: how Ask and the chat reach a model (a signed-in command-line tool, or an endpoint)
+- `chats.js`: the chats, where they are kept, and what a model may look at to answer
 - `preload.js`: the small API the window is allowed to call
 - `renderer/`: the interface (`index.html`, `style.css`, `app.js`), themes and the wallpaper effects
 - `docs/`: the website, served by GitHub Pages at [vgnshiyer.me/storm](https://vgnshiyer.me/storm/)

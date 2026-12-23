@@ -66,12 +66,16 @@ fi
 if [ -n "${STORM_RESUME:-}" ] && codesign --verify --deep --strict "$APP" 2>/dev/null; then
 echo "carrying on with the signed app in $OUT"
 else
-# 1. The app, with only what it runs on: no site, no design files, no scripts.
+# 1. The app, with only what it runs on: no site, no design files, no scripts; no copy of
+#    Claude Code (Storm runs the user's own), and none of what pi-ai carries for services
+#    Storm does not speak to.
 rm -rf "$OUT"
 npx --no-install electron-packager . Storm --platform=darwin --arch="$ARCH" --icon=assets/icon.icns \
     --app-bundle-id=me.vgnshiyer.storm --app-version="$VERSION" --out="$OUT" --overwrite \
     --ignore='^/design' --ignore='^/dist' --ignore='^/docs' --ignore='^/scripts' --ignore='^/assets' \
-    --ignore='^/README\.md$' --ignore='^/\.gitignore$'
+    --ignore='^/README\.md$' --ignore='^/\.gitignore$' \
+    --ignore='/node_modules/@anthropic-ai/claude-agent-sdk-' \
+    --ignore='/node_modules/(@napi-rs|@google|@aws-sdk|@aws|@smithy|protobufjs|@protobufjs|@types)(/|$)'
 
 # 2. Signed with the Developer ID, hardened runtime on. Every file is stamped with the time by
 #    Apple's server, which now and then turns a request away: signing is tried three times.

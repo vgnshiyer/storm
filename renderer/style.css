@@ -40,6 +40,7 @@
   --outline-strength: 7%; /* a theme whose pane and frame are one colour asks for more (themes.js) */
   --outline: color-mix(in srgb, var(--frame-text) var(--outline-strength), transparent);
   --side-w: 220px;
+  --chat-w: 320px;
   color-scheme: dark;
 }
 
@@ -64,7 +65,7 @@ body {
 
 body {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: 44px minmax(0, 1fr);
   background: var(--frame);
   color: var(--text);
@@ -2805,6 +2806,7 @@ main,
 #scroll,
 #settings-page,
 #news-list,
+#chat-thread,
 #picker {
   scrollbar-width: thin;
 }
@@ -2855,7 +2857,8 @@ body.resizing * {
 
 body.resizing #sidebar,
 body.resizing #tabs,
-body.resizing main {
+body.resizing main,
+body.resizing :is(#tweets, #hints) {
   transition: none;
 }
 
@@ -2864,6 +2867,460 @@ body.switching #editor,
 body.switching #wall,
 body.switching #shade,
 body.switching .gutter,
-body.switching #hints .pill {
+body.switching #hints .pill,
+body.switching :is(#tweets, #hints) {
   transition: none;
+}
+
+/* ---------- the chat: the sidebar at the right ---------- */
+/* It stands on the frame as the other sidebar does, and is opened and closed the same way. What
+   it shows is drawn in the pane's colours elsewhere (a wording to copy, a small button), so
+   here those names mean the frame's. Where there is no room for it beside the pane (app.js
+   decides: `chat-over`), it lies over the pane instead. */
+#chat {
+  --bg: var(--frame);
+  --text: var(--frame-text);
+  --soft: color-mix(in srgb, var(--frame-text) 72%, transparent);
+  --muted: var(--f-soft);
+  display: flex;
+  flex-direction: column;
+  width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--frame-text);
+  visibility: hidden;
+  transition: width 0.18s ease, visibility 0s 0.18s;
+}
+
+#chat > * {
+  width: var(--chat-w);
+}
+
+body.chatting #chat {
+  width: var(--chat-w);
+  visibility: visible;
+  transition: width 0.18s ease;
+}
+
+/* While its edge is dragged it keeps up with the pointer, and a change of tab is a cut. */
+body.chatting:is(.resizing, .switching) #chat {
+  transition: none;
+}
+
+body.chat-over #chat {
+  position: fixed;
+  z-index: 4;
+  top: 44px;
+  right: 0;
+  bottom: 0;
+  background: var(--frame);
+}
+
+body.chat-over.chatting #chat {
+  box-shadow: -1px 0 0 var(--outline);
+}
+
+/* Its button, in the window's other corner from the sidebar's. Settings has no storm to talk about. */
+#open-chat {
+  margin-left: auto;
+}
+
+body.in-settings #open-chat {
+  visibility: hidden;
+}
+
+/* Where the chat leaves the storm short of room, the storm gives up its wide side margins for
+   its words: the numbers then stand under Undo and Redo. */
+#tweets,
+#hints {
+  transition: margin 0.18s ease;
+}
+
+body.chatting.chat-snug:not(.wall) #tweets {
+  margin: 0 -40px;
+}
+
+body.chatting.chat-snug:not(.wall) #hints {
+  margin-right: -40px;
+  margin-left: 2px;
+}
+
+/* The words' column is then slim, so a note takes the count's column as well. */
+body.chatting.chat-snug .tweet > .note {
+  grid-column: 1 / -1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #tweets,
+  #hints,
+  #chat,
+  body.chatting #chat {
+    transition: none;
+  }
+}
+
+/* The seam between it and the pane is dragged to set its width, as the other sidebar's is. */
+#chat-edge {
+  position: fixed;
+  z-index: 5;
+  top: 44px;
+  right: calc(var(--chat-w) + 1px);
+  bottom: 8px;
+  width: 8px;
+  cursor: col-resize;
+}
+
+body.chat-over #chat-edge {
+  right: calc(var(--chat-w) - 4px);
+}
+
+body:not(.chatting) #chat-edge {
+  display: none;
+}
+
+#chat-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px 6px 10px;
+}
+
+/* With an empty storm there is nothing to ask about, and no chat to go back to. */
+#chat.idle :is(#chat-list, #chat-new, #chat-form) {
+  visibility: hidden;
+}
+
+#chat-title,
+.chat-rename {
+  flex: 1;
+  min-width: 0;
+  margin: 0 6px 0 0;
+  overflow: hidden;
+  font-size: calc(13px * var(--fs));
+  font-weight: var(--w-mid);
+  line-height: 1.4;
+  letter-spacing: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-rename {
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  cursor: text;
+}
+
+.chat-rename::selection,
+#chat-field::selection,
+#chat-thread ::selection {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+/* What has been said, oldest first: a question at the right on a tint, an answer across the
+   panel. It fades out at both ends rather than being cut off by the head and the field. */
+#chat-thread {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 10px 16px 14px 10px;
+  overflow-y: auto;
+  font-size: calc(14px * var(--fs));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  cursor: auto;
+  user-select: text;
+  mask-image: linear-gradient(to bottom, transparent, #000 10px, #000 calc(100% - 14px), transparent);
+}
+
+.chat-asked {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 7px 12px;
+  border-radius: calc(16px * var(--round));
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  white-space: pre-wrap;
+}
+
+/* Over an answer, which storms were looked at to give it; while they are, the nine dots. */
+.chat-looked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 18px;
+  margin: 0 0 5px;
+  color: var(--muted);
+  font-size: calc(12px * var(--fs));
+}
+
+.chat-looked:empty {
+  display: none;
+}
+
+.chat-looked .waiting {
+  flex: none;
+  margin-left: -2px; /* the dots keep 2px clear inside their own box */
+}
+
+/* An answer's own parts stand a little apart, and its first and last keep to its edges. */
+.chat-words > * {
+  margin: 0 0 0.7em;
+}
+
+.chat-words > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-words :is(ul, ol) {
+  padding-left: 1.4em;
+}
+
+.chat-words li {
+  margin: 0.25em 0;
+}
+
+.chat-words li > :is(p, ul, ol, .offered) {
+  margin: 0.25em 0 0;
+}
+
+.chat-words li > p:first-child {
+  margin-top: 0;
+}
+
+.chat-words li::marker {
+  color: var(--muted);
+}
+
+.chat-words :is(h1, h2, h3, h4, h5, h6) {
+  font-size: inherit;
+}
+
+.chat-words :is(h1, h2, h3, h4, h5, h6, strong, b, th) {
+  font-weight: var(--w-head);
+}
+
+.chat-words :is(code, pre) {
+  border-radius: calc(6px * var(--round));
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.chat-words code {
+  padding: 1px 4px;
+}
+
+.chat-words pre {
+  padding: 8px 10px;
+  white-space: pre-wrap;
+}
+
+.chat-words pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+
+.chat-words table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: calc(13px * var(--fs));
+}
+
+.chat-words :is(th, td) {
+  padding: 5px 12px 5px 0;
+  border-bottom: 1px solid var(--outline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.chat-words hr {
+  height: 1px;
+  border: 0;
+  background: var(--outline);
+}
+
+.chat-words a {
+  color: inherit;
+  text-decoration-color: color-mix(in srgb, var(--text) 40%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.chat-words a:hover {
+  text-decoration-color: currentColor;
+}
+
+/* Under an answer, the ways to copy it and to have it answered again. They show while the
+   pointer is on the answer and stay under the latest, the only one that can be asked again. */
+.chat-acts {
+  display: flex;
+  gap: 2px;
+  height: 24px;
+  margin: 5px 0 0 -5px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.chat-answer:not(:last-child) .chat-acts {
+  margin-bottom: -10px; /* it takes up little of the room before the next question */
+}
+
+.chat-answer:is(:hover, :focus-within, :last-child) .chat-acts {
+  opacity: 1;
+}
+
+.chat-answer:not(:last-child) .chat-again {
+  display: none;
+}
+
+.chat-state {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--fs));
+}
+
+.chat-state.wrong {
+  color: var(--danger);
+}
+
+.chat-ended {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-ended .chat-state {
+  margin: 0;
+}
+
+/* A chat with nothing in it yet: what can be asked with a click, just over the field. */
+.chat-starts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.chat-starts .btn {
+  margin-top: 4px;
+  font-size: calc(13px * var(--fs));
+}
+
+.chat-starts .ask-chip {
+  font-size: calc(13px * var(--fs));
+}
+
+#chat-form {
+  flex: none;
+  padding: 0 12px 18px 6px; /* the model's name is level with Settings, across the window */
+}
+
+#chat-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 5px;
+  border-radius: calc(14px * var(--round));
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
+  cursor: text;
+}
+
+#chat-field {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 4px 0 4px 8px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  caret-color: var(--accent);
+  font: var(--w) calc(14px * var(--fs)) / 20px var(--font);
+  letter-spacing: inherit;
+  resize: none;
+  scrollbar-width: none;
+  user-select: text;
+}
+
+#chat-field::placeholder {
+  color: var(--muted);
+}
+
+/* The button that asks is filled once there is something to ask, or an answer to stop. */
+#chat-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(10px * var(--round));
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--muted);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+#chat-send.ready {
+  background: var(--text);
+  color: var(--bg);
+}
+
+#chat-send svg {
+  display: block;
+}
+
+#chat-send .stop {
+  fill: currentColor;
+}
+
+#chat-model {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 8px 0 -2px;
+  padding: 0 13px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: calc(12px * var(--fs));
+  letter-spacing: inherit;
+  transition: color 0.12s ease;
+}
+
+#chat-model[hidden] {
+  display: none;
+}
+
+#chat-model:hover {
+  color: var(--text);
+}
+
+#chat-model span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#chat-model svg {
+  flex: none;
+}
+
+/* A chat goes by its first question, which may be longer than the menu is wide. */
+#row-menu .menu-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

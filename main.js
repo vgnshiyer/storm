@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const ai = require('./ai');
+const chats = require('./chats');
 
 // One Markdown file per storm, in Documents/Storms unless another folder has been chosen in
 // Settings (see "the storms' folder" below). STORM_DIR overrides the folder and keeps the
@@ -499,6 +500,26 @@ ipcMain.handle('asks:save', (_e, id, kept) => {
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
   fs.writeFileSync(asksFile(), JSON.stringify(all));
 });
+// The chat about a storm (chats.js): the model in use answers it, whichever way it is reached.
+chats.listen({
+  file: () => path.join(app.getPath('userData'), 'chats.db'),
+  model: () => aiModel(),
+  async converse(request, options) {
+    const s = aiSettings();
+    const model = await aiModel(s);
+    if (!model) throw new Error('No AI is connected.');
+    const endpoint = aiEndpoint(s, model.provider);
+    const effort = (await aiLevels(s, model)).includes(s.effort) ? s.effort : undefined; // only where the model takes it
+    const text = endpoint
+      ? await ai.chatEndpoint({ ...endpoint, key: await openKey(endpoint.key) }, { ...request, effort }, options)
+      : await ai.chat(model.provider, { ...request, model: model.id, effort }, options);
+    return { text, model: model.name };
+  },
+});
+/** A link in an answer, opened in the browser: a web address and nothing else. */
+ipcMain.handle('link:open', (_e, url) => {
+  if (/^https?:\/\//i.test(String(url)) && URL.canParse(url)) return openPage(new URL(url).href);
+});
 ipcMain.on('storms:saveSync', (e, id, text, mtime) => {
   try {
     save(id, text, mtime);
@@ -808,6 +829,7 @@ app.whenReady().then(() => {
         label: 'View',
         submenu: [
           action('Toggle Sidebar', 'Cmd+B', 'toggle-sidebar'),
+          action('Toggle Chat', 'Shift+Cmd+K', 'chat'),
           action('Find in Storm', 'Cmd+F', 'find'),
           action('Search Storms', 'Shift+Cmd+F', 'search'),
           action('Show Next Tab', 'Ctrl+Tab', 'next-tab'),
