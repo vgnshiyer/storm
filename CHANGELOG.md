@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Storm shows this list in Settings, under About.
 
+## 0.2.0 - 2026-12-23
+
+A chat about your storm, beside it as you write.
+
+- Chat with your AI about the open storm. The button is in the top right corner, or press ⇧⌘K. The chat follows you from tab to tab, and each storm keeps its own.
+- It can look through your other storms when a question needs them, such as "Have I written about this before?", and says which it looked at.
+- It reads and answers. It never changes a word of your storm.
+- ChatGPT now sees only what Storm hands it. When it answers in Storm, it can no longer run commands or open files on your Mac.
+
 ## 0.1.2 - 2026-12-23
 
 Storm updates itself, and shows where X folds a long tweet.
