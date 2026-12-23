@@ -89,6 +89,8 @@ Settings, open tabs and kept replies are in `~/Library/Application Support/Storm
 
 [Download the latest release](https://github.com/vgnshiyer/storm/releases/latest), open the disk image and drag Storm to Applications. It needs macOS 13 or later, and runs on Apple silicon and Intel Macs.
 
+Storm is signed but not notarized by Apple, so macOS stops it the first time you open it. Open System Settings, go to Privacy & Security, and choose **Open Anyway** beside Storm. It asks once.
+
 Storm asks GitHub once a day whether a newer version is out; the question says nothing about you or your storms. When there is one, a row over Settings gets it and restarts into it. **What's new**, in Settings → About, lists what changed in each version, and **Feedback** opens a new issue here.
 
 ## Run it from source
@@ -111,7 +113,7 @@ npm run package
 
 That writes `dist/Storm-darwin-arm64/Storm.app`, which you can move to Applications.
 
-`scripts/release.sh` builds what a release carries: the signed, notarized disk image, and the zip an installed Storm updates itself from. Both go on the release. What changed is written in `CHANGELOG.md` first. It needs a Developer ID certificate and a `notarytool` keychain profile; the script's header says how to make one.
+`scripts/release.sh` builds what a release carries: the signed disk image, and the zip an installed Storm updates itself from. Both go on the release. What changed is written in `CHANGELOG.md` first. It needs a Developer ID certificate. To notarize as well, it needs a paid Apple Developer membership and a `notarytool` keychain profile; the script's header has the details.
 
 ## Working on it
 

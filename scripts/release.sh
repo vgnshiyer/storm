@@ -17,8 +17,9 @@
 #   STORM_SIGN_IDENTITY    which certificate, if the keychain holds several
 #   STORM_ARCH             arm64 (default), x64 or universal. A release is universal: only
 #                          that one's files have the names above, the others end in the arch
-#   STORM_SKIP_NOTARIZE=1  stop after signing, to try the build here; other Macs will not
-#                          open it without a warning
+#   STORM_SKIP_NOTARIZE=1  sign only. Notarizing needs a paid Apple Developer membership in
+#                          force; without it another Mac stops the app the first time it is
+#                          opened, and the notes say how to allow it
 #   STORM_RESUME=1         carry on from the app already built and signed in dist/release,
 #                          after a run that Apple's servers cut short
 set -eu
@@ -36,10 +37,9 @@ ZIP="${DMG%.dmg}.zip"
 NOTES="$ROOT/dist/Storm-$VERSION-notes.md"
 
 # The release's words: this version's entry, then how to install it. No entry, no release.
-if [ -z "${STORM_SKIP_NOTARIZE:-}" ]; then
-    mkdir -p "$ROOT/dist"
-    node - "$VERSION" > "$NOTES" <<'JS'
-const version = process.argv[2];
+mkdir -p "$ROOT/dist"
+node - "$VERSION" "${STORM_SKIP_NOTARIZE:-}" > "$NOTES" <<'JS'
+const [version, unnotarized] = process.argv.slice(2);
 const entry = require('fs').readFileSync('CHANGELOG.md', 'utf8').split(/^## /m).slice(1).find((part) => part.split(/\s/)[0] === version);
 if (!entry) {
   console.error(`error: CHANGELOG.md has no entry for ${version}; write one ("## ${version} - <the day>") first`);
@@ -50,10 +50,11 @@ console.log(`${entry.slice(entry.indexOf('\n') + 1).trim()}
 ## Install
 
 Download \`Storm-${version}.dmg\`, open it, and drag Storm to Applications. If you already have Storm, replace it.
-
+${unnotarized ? `
+**The first time you open it:** Storm is signed with a Developer ID but not notarized by Apple, so macOS says it could not verify it and does not open it. Open System Settings, go to Privacy & Security, and under Security choose **Open Anyway** beside Storm. It asks once.
+` : ''}
 Needs macOS 13 or later. Runs on Apple silicon and Intel Macs.`);
 JS
-fi
 
 IDENTITY=${STORM_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)}
 [ -n "$IDENTITY" ] || { echo "error: no Developer ID Application certificate in the keychain" >&2; exit 1; }
@@ -124,20 +125,22 @@ for attempt in 1 2 3; do
 done
 rm -rf "$WORK"
 
-if [ -n "${STORM_SKIP_NOTARIZE:-}" ]; then
-    echo "built $DMG (signed, NOT notarized)"
-    exit 0
+if [ -z "${STORM_SKIP_NOTARIZE:-}" ]; then
+    notarize "$DMG"
+    xcrun stapler staple "$DMG"
 fi
-notarize "$DMG"
-xcrun stapler staple "$DMG"
 
-# 5. The app zipped, its ticket with it, for the Storms already installed.
+# 5. The app zipped, with its ticket if it has one, for the Storms already installed.
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 
 # 6. What a downloader's Mac will check.
-spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
-spctl --assess --type execute --verbose=2 "$APP"
+if [ -z "${STORM_SKIP_NOTARIZE:-}" ]; then
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+    spctl --assess --type execute --verbose=2 "$APP"
+else
+    echo "signed, NOT notarized"
+fi
 echo "built $DMG"
 echo "built $ZIP"
 echo "built $NOTES"
