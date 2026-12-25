@@ -794,7 +794,7 @@ function openMenu(s, anchor, at) {
     show(tabs.length - 1);
   });
   newTab.disabled = tabs.includes(s); // already in a tab: there is no second one to open
-  const remove = menuItem(DELETE_ICON, 'Delete', () => deleteStorm(s));
+  const remove = menuItem(DELETE_ICON, 'Delete', () => askToDelete(s));
   remove.classList.add('danger');
   menuEl.replaceChildren(newTab, menuItem($('new').querySelector('svg'), 'Rename', () => startRename(s)), remove);
   const r = anchor.getBoundingClientRect();
@@ -853,6 +853,20 @@ function startRename(s) {
 }
 
 /** Takes a storm out of the app and moves its file to the Trash, where it can be put back. */
+/** A storm is asked about before it goes, in the middle of the window. */
+async function askToDelete(s) {
+  const chats = await window.api.chats.list(s.id).catch(() => []);
+  if (!storms.includes(s) || $('sure').open) return;
+  $('sure-sub').textContent = `“${cutTo(titleOf(s), 60)}” will go to the Trash.${chats.length ? ' Its chats will be deleted for good.' : ''}`;
+  $('sure-yes').onclick = () => {
+    $('sure').close();
+    deleteStorm(s);
+  };
+  $('sure').showModal();
+  $('sure').focus(); // not a button of it, so Return does nothing and no ring is drawn
+}
+$('sure-no').addEventListener('click', () => $('sure').close());
+
 async function deleteStorm(s) {
   if (s === cur) {
     // Save what was just typed first, so the copy in the Trash is the latest one.

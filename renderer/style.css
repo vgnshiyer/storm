@@ -2310,8 +2310,10 @@ body.posting .tweet > .note {
   visibility: hidden;
 }
 
-/* The dialog a connection is made in: a small sheet over the dimmed window. */
-#ai-dialog {
+/* The dialog a connection is made in, and the one that asks before a storm is deleted: a
+   small sheet over the dimmed window. */
+#ai-dialog,
+#sure {
   width: min(440px, calc(100vw - 48px));
   padding: 22px;
   border: 1px solid var(--outline);
@@ -2321,7 +2323,13 @@ body.posting .tweet > .note {
   -webkit-app-region: no-drag;
 }
 
+#sure {
+  width: min(380px, calc(100vw - 48px));
+  outline: 0; /* it holds the focus itself */
+}
+
 #ai-dialog::backdrop,
+#sure::backdrop,
 #news::backdrop {
   background: color-mix(in srgb, #000 46%, transparent);
 }
@@ -2399,15 +2407,21 @@ body.posting .tweet > .note {
   color: var(--muted);
 }
 
-#ai-dialog h2 {
+#ai-dialog h2,
+#sure h2 {
   margin: 0;
   font-size: calc(15px * var(--fs));
   font-weight: var(--w-head);
 }
 
-#ai-dialog-sub {
+#ai-dialog-sub,
+#sure-sub {
   margin: 4px 0 20px;
   color: var(--soft);
+}
+
+#sure-sub {
+  overflow-wrap: anywhere;
 }
 
 /* A step of a connection: a mark (a ring, nine dots while it is under way, a tick once
