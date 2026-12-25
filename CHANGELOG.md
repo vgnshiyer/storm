@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Storm shows this list in Settings, under About.
 
+## 0.2.1 - 2026-12-24
+
+Storm asks before it deletes a storm.
+
+- Deleting a storm asks first, in a dialog. As before, the storm goes to the Trash, and its chats are deleted for good.
+
 ## 0.2.0 - 2026-12-23
 
 A chat about your storm, beside it as you write.
