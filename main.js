@@ -385,6 +385,7 @@ async function cancellable(key, work) {
     asking.delete(key);
   }
 }
+ai.keep(() => path.join(app.getPath('userData'), 'grok'));
 ipcMain.handle('ai:list', (_e, quick) => (quick ? aiQuickView() : aiView()));
 ipcMain.handle('ai:status', async () => {
   aiSeen = await ai.inspect();

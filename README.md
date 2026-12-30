@@ -16,7 +16,7 @@
   </picture>
 </p>
 
-Storm is a quiet Mac app for writing threads before you post them. One thought per tweet, every tweet numbered and counted. Ask your own Claude or ChatGPT what it thinks, then post it to X one tweet at a time. Every storm is a plain Markdown file on your Mac. No account, nothing to sync.
+Storm is a quiet Mac app for writing threads before you post them. One thought per tweet, every tweet numbered and counted. Ask your own Claude, ChatGPT or Grok what it thinks, then post it to X one tweet at a time. Every storm is a plain Markdown file on your Mac. No account, nothing to sync.
 
 ## Write
 
@@ -34,7 +34,7 @@ Storm is a quiet Mac app for writing threads before you post them. One thought p
 
 Storm uses an AI you already have. Connect one in Settings → Intelligence:
 
-- **Claude** through [Claude Code](https://claude.com/claude-code), or **ChatGPT** through [Codex](https://github.com/openai/codex), signed in to your own subscription. Storm holds no account or password; it hands the tool the words and reads the reply.
+- **Claude** through [Claude Code](https://claude.com/claude-code), **ChatGPT** through [Codex](https://github.com/openai/codex), or **Grok** through [Grok Build](https://docs.x.ai/build/overview), signed in to your own subscription. Storm holds no account or password; it hands the tool the words and reads the reply.
 - **An endpoint** with your own API key (OpenAI, Anthropic), or a model on your Mac (Ollama, LM Studio).
 
 Nothing is sent anywhere until you ask.

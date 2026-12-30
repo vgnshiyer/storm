@@ -2068,7 +2068,7 @@ function buildNote(s, note) {
     const acts = el('div', 'note-acts');
     acts.append(close);
     const line = el('div', 'note-line');
-    line.append(el('span', '', 'Asking needs Claude or ChatGPT connected.'), connect, acts);
+    line.append(el('span', '', 'Asking needs Claude, ChatGPT or Grok connected.'), connect, acts);
     box.append(line);
     return box;
   }
@@ -2390,7 +2390,7 @@ const CHAT_STARTS = ['What do you think of this storm?', 'Does it flow from twee
 function drawEmptyChat() {
   const made = el('div', 'chat-starts');
   if (ai && !ai.quick && !ai.model) {
-    made.append(el('p', 'chat-state', 'The chat needs Claude or ChatGPT connected.'), aiButton('Connect…', openIntelligence));
+    made.append(el('p', 'chat-state', 'The chat needs Claude, ChatGPT or Grok connected.'), aiButton('Connect…', openIntelligence));
   } else {
     for (const words of CHAT_STARTS) {
       const start = el('button', 'ask-chip', words);

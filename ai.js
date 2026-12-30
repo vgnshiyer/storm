@@ -9,10 +9,13 @@
 // (`chat`, `chatEndpoint`).
 
 const { spawn, execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const Anthropic = require('@anthropic-ai/sdk');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { z } = require('zod');
 const pi = require('./pi');
 const VERSION = require('./package.json').version;
 
@@ -143,6 +146,21 @@ const PROVIDERS = [
         fs.rmSync(reply, { force: true });
       }
     },
+  },
+  {
+    id: 'grok',
+    name: 'Grok',
+    tool: 'Grok Build',
+    bin: 'grok',
+    login: ['login'],
+    page: 'https://docs.x.ai/build/overview',
+    /** Grok Build has no command that says only this, but its list of models opens with it. */
+    async signedIn(file) {
+      const { code, out } = await run(file, ['models'], { cwd: workDir(), env: grokEnv() });
+      return code === 0 && !/not authenticated/i.test(out);
+    },
+    models: (file) => grokModels(file),
+    ask: (file, request, options) => grokTurn(file, request, options),
   },
 ];
 let replies = 0;
@@ -283,12 +301,232 @@ function codexTurn(file, { system, prompt, model, effort, tools = [] }, { onText
   });
 }
 
+// ---------- Grok Build ----------
+// Grok Build is made for working on code: left to itself it reads and writes files, runs
+// commands, searches the web, and tells its model of every skill, rule and server of tools it
+// finds in the user's setup, and in Claude Code's and Cursor's. None of that is wanted for a
+// question about a storm. So Storm gives it a home of its own, with a setup that is all but
+// empty, and shares only the user's sign-in; and it takes its tools away as it is asked.
+
+let grokHome = () => path.join(workDir(), 'grok-home'); // main.js names a place that lasts (`keep`)
+
+/** The setup of Storm's own Grok home. The one server of tools is Storm's, started for each
+    question; its address and key are handed over with the question. */
+const grokSetup = () => `# Written by Storm, which asks Grok Build questions from here. Your own setup is in ~/.grok.
+[features]
+telemetry = false
+feedback = false
+session_recap = false
+turn_summary = false
+subagent_bundle = false
+
+[skills]
+ignore = ["~/.agents", "~/.claude", "~/.cursor", "~/.codex", ${JSON.stringify(path.join(grokHome(), 'bundled'))}]
+
+[mcp_servers.storm]
+url = "\${STORM_TOOLS_URL}"
+bearer_token_env_var = "STORM_TOOLS_KEY"
+`;
+
+/** What Grok is run with: Storm's home for it, made ready, and the user's own sign-in, which
+    stays where Grok keeps it, and is renewed there. */
+function grokEnv() {
+  const home = grokHome();
+  const setup = path.join(home, 'config.toml');
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (!fs.existsSync(setup) || fs.readFileSync(setup, 'utf8') !== grokSetup()) fs.writeFileSync(setup, grokSetup());
+  const others = ['CLAUDE', 'CURSOR'].flatMap((whose) => ['HOOKS', 'MCPS', 'RULES', 'SKILLS', 'AGENTS'].map((what) => [`GROK_${whose}_${what}_ENABLED`, '0']));
+  return {
+    GROK_HOME: home,
+    GROK_AUTH_PATH: process.env.GROK_AUTH_PATH || path.join(process.env.GROK_HOME || path.join(HOME, '.grok'), 'auth.json'),
+    GROK_DISABLE_AUTOUPDATER: '1',
+    GROK_MANAGED_MCPS_ENABLED: '0', // the services the account is connected to
+    GROK_MEMORY: '0',
+    GROK_WORKFLOWS: '0',
+    ...Object.fromEntries(others),
+  };
+}
+
+/** The models the account can use. Grok says them when it is spoken to as an agent (a line of
+    JSON for each message): first whether it is signed in, and a moment later, once it has
+    asked xAI, the models, each with its name and the reasoning levels it takes, if any. With
+    no word from xAI (this Mac is offline, say) they are the ones it last had, which are kept
+    in Storm's Grok home; with none kept either, nothing is certain (`unsure`). */
+async function grokModels(file) {
+  const kept = path.join(grokHome(), 'storm-models.json');
+  let found = null;
+  const onLine = (line) => {
+    let m = null;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return; // not a message
+    }
+    const state = m.method === '_x.ai/models/update' ? m.params : m.id === 1 ? m.result?._meta?.modelState : null;
+    // Until it has asked, it offers one stand-in, "default".
+    const listed = (state?.availableModels || []).filter((one) => one?.modelId && one.modelId !== 'default');
+    if (listed.length) found = { listed, usual: state.currentModelId };
+    else if (m.id === 1 && !m.result?._meta?.defaultAuthMethodId) found = { listed: [] }; // not signed in: there is nothing to wait for
+  };
+  const hello = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'storm', version: VERSION } } };
+  await run(file, ['--no-auto-update', 'agent', 'stdio'], { input: JSON.stringify(hello) + '\n', open: true, cwd: workDir(), env: grokEnv(), onLine, until: () => found, timeout: 6e3 });
+  if (!found) {
+    try {
+      return JSON.parse(fs.readFileSync(kept, 'utf8'));
+    } catch {
+      return { list: [], unsure: true };
+    }
+  }
+  const levels = ({ supportsReasoningEffort, reasoningEfforts } = {}) => {
+    if (!supportsReasoningEffort) return [];
+    const said = (Array.isArray(reasoningEfforts) ? reasoningEfforts : []).map((one) => one?.value).filter((one) => typeof one === 'string');
+    return said.length ? said : ['low', 'medium', 'high'];
+  };
+  const offer = { list: found.listed.map((one) => ({ id: String(one.modelId), name: String(one.name || one.modelId), levels: levels(one._meta) })), usual: found.usual };
+  if (offer.list.length) fs.writeFileSync(kept, JSON.stringify(offer));
+  return offer;
+}
+
+/** Grok's own tools, which are not Storm's to allow: with `--tools` naming one and this taking
+    it away again, none is left. Only the two that reach a server of tools stay, for a question
+    that has Storm's to use. */
+const GROK_OFF = ['read_file', 'ListMcpResources', 'FetchMcpResource'];
+const GROK_REACH = ['GetMcpTools', 'CallMcpTool', 'search_tool', 'use_tool'];
+let grokRuns = 0; // how many are under way
+
+/** Grok takes instructions of a caller's own for some models and drops them for others, Grok
+    4.7 on a subscription among them, with no more than a warning. So they lead the question,
+    where every model reads them, and this stands where Grok's own, about code, would be. */
+const GROK_PLACE = 'You answer inside Storm, a Mac app for writing threads of tweets. Each message begins with your instructions; what is asked comes after them.';
+
+/** One question to Grok, in a folder made for it. It prints its work as a line of JSON for
+    each event: the reply's words as they come, the tools it uses, and how it ended. `tools`
+    are Storm's own, as for Codex: Grok reaches them at an address on this Mac that is there
+    only while it is being asked, and only for who has the key. The words begin again after
+    one, and the reply is what is said last. Grok writes down what was said; it is thrown away. */
+async function grokTurn(file, { system, prompt, model, effort, tools = [] }, { onText, onUse, signal, timeout = 120e3 } = {}) {
+  signal?.throwIfAborted();
+  clearQuestions();
+  const cwd = fs.mkdtempSync(path.join(workDir(), 'question-'));
+  grokRuns++;
+  let server = null;
+  try {
+    server = await serveTools(tools, onUse);
+    fs.writeFileSync(path.join(cwd, 'question.txt'), joined(system, prompt), { mode: 0o600 });
+    const off = tools.length ? GROK_OFF : [...GROK_OFF, ...GROK_REACH];
+    const args = ['--prompt-file', 'question.txt', '--verbatim', '--output-format', 'streaming-json', '--no-auto-update', '--no-memory', '--no-subagents', '--no-plan', '--disable-web-search', '--tools', 'read_file', '--disallowed-tools', off.join(','), '--permission-mode', 'dontAsk', ...tools.flatMap((one) => ['--allow', `MCPTool(storm__${one.name})`]), '--system-prompt-override', GROK_PLACE];
+    if (model) args.push('-m', model);
+    if (effort) args.push('--effort', effort);
+    let said = '';
+    let over = false; // that message is over: the next words begin another
+    let looking = false; // a tool was used, and nothing said since
+    let wrong = '';
+    let how = '';
+    const onLine = (line) => {
+      let event = null;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        return; // not an event
+      }
+      if (event?.type === 'tool_call') looking = over = true;
+      else if (event?.type === 'usage') over = true; // counted once for each message
+      else if (event?.type === 'text' && event.data) {
+        if (over) said = '';
+        looking = over = false;
+        said += event.data;
+        if (said.trim()) onText?.(said);
+      } else if (event?.type === 'error') wrong = String(event.message || '');
+      else if (event?.type === 'end') how = String(event.stopReason || '');
+    };
+    const done = await run(file, args, { cwd, timeout, signal, onLine, env: { ...grokEnv(), STORM_TOOLS_URL: server.url, STORM_TOOLS_KEY: server.key } });
+    if (/not signed in|not authenticated/i.test(wrong || done.err)) throw new Error('Grok Build is not signed in.');
+    if (/\b(connect E[A-Z]+|ENOTFOUND|EAI_AGAIN|ECONN[A-Z]+|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|fetch failed|error sending request)\b/.test(wrong)) throw new Error('Grok could not be reached.');
+    if (/refus/i.test(how)) throw new Error('Grok declined to answer this.');
+    if (!wrong && !done.timedOut && !looking && said.trim()) return said.trim();
+    // What it says of its own start is no reason.
+    const words = done.err.split('\n').filter((line) => !/^\s*(warning:|Hooks loaded|.*still waiting for Grok)/i.test(line)).join('\n');
+    throw new Error(reason(wrong.split('\n')[0] || words, done, 'Grok Build'));
+  } finally {
+    server?.close();
+    fs.rmSync(cwd, { recursive: true, force: true });
+    if (!--grokRuns) for (const kept of ['sessions', 'agent-host/projects', 'agent-host/sessions']) fs.rmSync(path.join(grokHome(), kept), { recursive: true, force: true });
+  }
+}
+
+/** Folders of questions that Storm was quit in the middle of: any too old to be under way go. */
+function clearQuestions() {
+  for (const name of fs.readdirSync(workDir()).filter((one) => one.startsWith('question-'))) {
+    const dir = path.join(workDir(), name);
+    try {
+      if (Date.now() - fs.statSync(dir).mtimeMs > 2 * LONG) fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // gone already
+    }
+  }
+}
+
+/** Storm's tools for one question, served the way such tools are (MCP, over HTTP), on this Mac
+    alone and behind a key made for the occasion. Resolves with { url, key, close }. */
+function serveTools(tools, onUse) {
+  const key = crypto.randomBytes(24).toString('hex');
+  let used = 0;
+  const use = async ({ name, arguments: input } = {}) => {
+    const one = tools.find((t) => t.name === name);
+    if (!one) return 'There is no such tool.';
+    if (++used > pi.USES) return 'Enough has been looked up for one answer. Answer now, from what you have.';
+    const takes = one.input ? z.object(one.input).safeParse(input ?? {}) : { success: true, data: input ?? {} };
+    if (!takes.success) return `That is not what ${name} takes: ${takes.error.issues.map((i) => i.message).join('; ')}.`;
+    onUse?.(one.name);
+    try {
+      return String(await one.run(takes.data));
+    } catch (e) {
+      return `That could not be looked up (${e.message}).`;
+    }
+  };
+  const answer = async ({ method, params }) => {
+    if (method === 'initialize') return { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'storm', version: VERSION } };
+    if (method === 'tools/list') return { tools: tools.map(({ name, description, schema }) => ({ name, description, inputSchema: schema })) };
+    if (method === 'tools/call') return { content: [{ type: 'text', text: await use(params) }] };
+    return method === 'ping' ? {} : null;
+  };
+  const server = http.createServer(async (request, reply) => {
+    try {
+      if (request.headers.authorization !== `Bearer ${key}`) return reply.writeHead(401).end();
+      if (request.method !== 'POST') return reply.writeHead(405).end();
+      let body = '';
+      for await (const piece of request.setEncoding('utf8')) body += piece;
+      const { id, ...asked } = JSON.parse(body);
+      if (id === undefined) return reply.writeHead(202).end(); // told, not asked
+      const result = await answer(asked);
+      reply.writeHead(200, { 'content-type': 'application/json' });
+      reply.end(JSON.stringify({ jsonrpc: '2.0', id, ...(result ? { result } : { error: { code: -32601, message: 'Not available here.' } }) }));
+    } catch {
+      if (!reply.headersSent) reply.writeHead(400);
+      reply.end();
+    }
+  });
+  return new Promise((ok, no) => {
+    server.on('error', no);
+    server.listen(0, '127.0.0.1', () =>
+      ok({
+        url: `http://127.0.0.1:${server.address().port}/mcp`,
+        key,
+        close() {
+          server.close();
+          server.closeAllConnections();
+        },
+      })
+    );
+  });
+}
+
 // ---------- running a tool ----------
 
 // An app opened from the Dock is not given the Terminal's PATH, so the usual homes of a
 // command-line tool are looked in directly.
 const HOME = os.homedir();
-const BIN_DIRS = [path.join(HOME, '.local', 'bin'), path.join(HOME, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', path.join(HOME, '.npm-global', 'bin'), path.join(HOME, '.bun', 'bin')];
+const BIN_DIRS = [path.join(HOME, '.local', 'bin'), path.join(HOME, '.claude', 'local'), path.join(HOME, '.grok', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', path.join(HOME, '.npm-global', 'bin'), path.join(HOME, '.bun', 'bin')];
 
 function isProgram(file) {
   try {
@@ -302,10 +540,12 @@ function isProgram(file) {
 /** Runs a program to its end. Resolves with what it printed and how it ended; `timedOut` is
     set if it was stopped for taking too long. Rejects only if it could not be started, or
     was called off through `signal`. `onLine` is handed each line it prints, as it prints it;
-    once `until` says yes, after a line, it resolves then and stops the program. */
-function run(file, args, { input = '', cwd, timeout = 15e3, signal, onLine, until } = {}) {
+    once `until` says yes, after a line, it resolves then and stops the program. `env` is
+    added to what it is run with; with `open`, more could still be said to it after `input`,
+    for a program that ends when nothing more can. */
+function run(file, args, { input = '', cwd, timeout = 15e3, signal, onLine, until, env: added, open } = {}) {
   return new Promise((resolve, reject) => {
-    const env = { ...process.env, PATH: [path.dirname(file), ...BIN_DIRS, process.env.PATH].filter(Boolean).join(path.delimiter) };
+    const env = { ...process.env, ...added, PATH: [path.dirname(file), ...BIN_DIRS, process.env.PATH].filter(Boolean).join(path.delimiter) };
     const child = spawn(file, args, { cwd, env, signal });
     let out = '';
     let err = '';
@@ -339,7 +579,8 @@ function run(file, args, { input = '', cwd, timeout = 15e3, signal, onLine, unti
     child.stdin.on('error', () => {}); // it may be gone before it has read a word
     child.on('error', (e) => end(null, e));
     child.on('close', (code) => end({ code, out, err, timedOut }));
-    child.stdin.end(input);
+    if (open) child.stdin.write(input);
+    else child.stdin.end(input);
   });
 }
 
@@ -727,13 +968,17 @@ async function chatCodex(file, { system, note, messages, tools, model, effort },
   }
 }
 
+/** Grok, through Grok Build. */
+const chatGrok = (file, { system, note, messages, tools, model, effort }, { timeout = LONG, ...options } = {}) => grokTurn(file, { system: joined(system, tools.length && note), prompt: asOne(messages), tools, model, effort }, { ...options, timeout });
+const CHATS = { claude: chatClaude, chatgpt: chatCodex, grok: chatGrok };
+
 /** One turn of a conversation through a provider's own tool. */
 async function chat(id, request, options) {
   const provider = byId(id);
   if (!provider) throw new Error('No AI is connected.');
   const file = await find(provider.bin);
   if (!file) throw new Error(`${provider.tool} was not found on this Mac.`);
-  return (id === 'claude' ? chatClaude : chatCodex)(file, request, options);
+  return CHATS[id](file, request, options);
 }
 
 /** Why an endpoint gave no reply, in a line: from what pi-ai or the address itself said. */
@@ -826,15 +1071,18 @@ async function models(id, fresh = false) {
   if (fresh || !offered.has(id)) {
     let list = [];
     let first = provider.usual;
+    let unsure = false;
     try {
       const file = await find(provider.bin);
       const found = file ? await provider.models(file) : [];
       list = Array.isArray(found) ? found : found.list; // a provider may also name its usual model
       first = found.usual || first;
+      unsure = Boolean(found.unsure);
     } catch {
       list = [];
     }
     const usual = list.find((m) => m.id === first) || list[0];
+    if (unsure) return []; // asked again the next time
     offered.set(id, list.map((m) => ({ ...m, usual: m === usual })));
   }
   return offered.get(id);
@@ -877,6 +1125,8 @@ async function check(id, { signal } = {}) {
 }
 
 module.exports = {
+  /** Where Storm keeps a home for a tool that needs one of its own (Grok Build). */
+  keep: (place) => (grokHome = place),
   list,
   inspect,
   models,

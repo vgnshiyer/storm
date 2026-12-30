@@ -7,8 +7,9 @@
 //   model uses a tool: the model asks for it, it is run here, what it found is sent back,
 //   and so on until there is an answer.
 // What is asked, the tools, and where the key comes from are the caller's (ai.js). A
-// subscription does not come this way: Codex runs its own loop for ChatGPT, and Anthropic's
-// Agent SDK runs Claude Code's (both in ai.js). Brought over from Inquisitive.
+// subscription does not come this way: Codex runs its own loop for ChatGPT, Grok Build its own
+// for Grok, and Anthropic's Agent SDK runs Claude Code's (all in ai.js). Brought over from
+// Inquisitive.
 
 const USES = 16; // as many times as the tools may be used in one answer
 
