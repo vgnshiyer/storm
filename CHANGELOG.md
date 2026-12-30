@@ -2,6 +2,14 @@
 
 What changed in each version, newest first. Storm shows this list in Settings, under About.
 
+## 0.2.2 - 2026-12-29
+
+Ask Grok, with your own subscription.
+
+- Connect Grok in Settings, under Intelligence. It works through Grok Build, xAI's command-line app, and your own Grok account.
+- Grok answers questions about a tweet and in the chat, where it can look through your other storms.
+- Grok sees only what Storm hands it. When it answers in Storm, it can't run commands or open files on your Mac.
+
 ## 0.2.1 - 2026-12-24
 
 Storm asks before it deletes a storm.
